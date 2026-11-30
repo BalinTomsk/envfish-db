@@ -861,7 +861,9 @@ GO
 --   other tables  : WaterStation, spot, fish_spot, user_spot, catch_memo, catch_pending_fish, zone_regulations,
 --                   regulations, fish_record, fish_Rule, lake_image, lake_map, lake_waterfall, lake_dam (duplicates of
 --                   a survivor row are dropped where a unique key would refuse them)
--- Not here: MySQL news.lake_id (news lives in MySQL; re-point it there).
+-- Not here: MySQL news.lake_id (news lives in MySQL). After this merge, run the news half there with the same
+-- arguments: CALL sp_MergeLakes('<fromLake>', '<toLake>') (mysql/script02_Proc.sql). envdata's station.lake_id
+-- follows WaterStation by itself (the hourly full station mirror).
 -- One transaction (a savepoint inside a caller's); any error rolls the merge back and is raised. A merged row that is
 -- already gone is a no-op; a missing survivor or the same id twice is an error.
 create PROCEDURE dbo.sp_MergeLakes @fromLake uniqueidentifier, @toLake uniqueidentifier

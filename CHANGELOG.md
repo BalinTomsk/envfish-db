@@ -8,6 +8,22 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   first and pass afterward. Fresh-schema suite: 713 PASS and the same 15 baseline failures.
   See mssql/TRIBUTARY_EDITOR_CONTRACTS.md. No production deployment or table changes.
 
+- 2026-11-30: **MySQL news: `sp_MergeLakes(merged lake, survivor)`, the news half of a lake merge**
+  (`mysql/script02_Proc.sql`; called by hand from the Winhost control panel). Same name and argument order as the
+  MSSQL `dbo.sp_MergeLakes`, which cannot reach the news database: after `exec dbo.sp_MergeLakes @fromLake, @toLake`
+  run `CALL sp_MergeLakes('<fromLake>', '<toLake>')`. It moves every article on the merged water body to the survivor,
+  row by row by primary key (photo-BLOB rule), stores the id in lower case, and is not an edit (`news_stamp`, `stamp`,
+  `edit_stamp` stay). A NULL id or the same id twice is SQLSTATE 45000; a re-run moves 0. Result row: `moved`.
+  - Found after the Leech Lake merge (e26952a3 into 7caa9c49) left that lake's news on the deleted id.
+  - Tests: new `mysql/UNIT_TESTS/unit_test@NewsLakeMerge.sql` (6), seen failing first (procedure missing); whole
+    MySQL suite 54 PASS / 0 FAIL on a local MySQL 8.0.46. The control-panel script was rehearsed on a local copy
+    without the procedure: created it, moved 2 Leech articles (one stored in upper case), kept `edit_stamp`, re-run 0.
+  - `envdata` (water/weather) needs no merge: `station.lake_id` is rewritten from MSSQL `WaterStation` by the hourly
+    full station mirror (`env.fn_station_list`, the full list every run).
+  - **Applied to Winhost 2026-11-30 (by the user, MySQL Workbench)**: procedure created, Leech Lake call run; after:
+    0 articles on e26952a3, 5 on 7caa9c49. The one-off `ADMIN_WRITE_news_merge_lakes.sql` is deleted. docapi's lake
+    news panels show the change after their daily clear (`NewsCacheEvictor`).
+
 - 2026-11-30: Added the authorized local-only native regulation editor contracts. Extended
   sp_regulation_upsert with optional editor identity/ID support while retaining docapi defaults;
   added clone/delete/load procedures and the shared zone-species function. Eight rollback-only
@@ -37,6 +53,15 @@ Split out of `AGENTS.md` for readability. Newest entries first.
     checked, new version confirmed). Leech Lake (e26952a3 into 7caa9c49) merged on CTRL, production and local envionx 2026-11-30
     (prod: 48 fish, 9 links, Leech Lake River outflow, no reference left to the old id; one-off script deleted).
   - `iscold` (on the live `Lake` tables, not in `script01_createTable.sql`) is not merged: schema drift, left as is.
+
+- 2026-11-30: **Tennessee water bodies** (data only, no object change; `us_import/tennessee.md`). USGS NHD + GNIS:
+  10,386 new (1,075 lakes / ponds / reservoirs, 9,311 rivers), 131 filled (6 by hand: Mississippi River onto the
+  LA-mouthed row, Watts Bar / Fort Loudoun / Normandy / Norris onto their older misspelt or 'Reservoir' rows, Smith Fork
+  Creek), 174 falls + 1,091 dams; 12,258 fish pairs (TWRA trout stocking, EBTJV 2024 wild brook trout patches, GBIF);
+  `state_id` = TDEC assessment unit id (EPA ATTAINS 2026) on 111 lakes and 2,436 rivers; 82 older points inside TN
+  State NULL / LA / MN / KY / VA -> TN. Finishing fills: city, municipality / county, mouth road, 3DEP heights (+ the
+  new rows' points in neighbour states). **Applied to CTRL envionx 2026-11-28/30** (+ 10,560 map shapes, CTRL-only).
+  **Applied to production 2026-11-30** (no shapes; counts identical to CTRL); one-off scripts deleted. CLOSED.
 
 - 2026-11-26: **Step 8 of the env_service plan: the legacy water/weather objects are gone from the schema sources**
   (nothing reads or writes them since step 7 on 2026-11-25: the portals and docapi read env_service, the collectors
