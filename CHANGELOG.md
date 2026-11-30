@@ -48,6 +48,15 @@ Split out of `AGENTS.md` for readability. Newest entries first.
     (prod: 48 fish, 9 links, Leech Lake River outflow, no reference left to the old id; one-off script deleted).
   - `iscold` (on the live `Lake` tables, not in `script01_createTable.sql`) is not merged: schema drift, left as is.
 
+- 2026-11-30: **Tennessee water bodies** (data only, no object change; `us_import/tennessee.md`). USGS NHD + GNIS:
+  10,386 new (1,075 lakes / ponds / reservoirs, 9,311 rivers), 131 filled (6 by hand: Mississippi River onto the
+  LA-mouthed row, Watts Bar / Fort Loudoun / Normandy / Norris onto their older misspelt or 'Reservoir' rows, Smith Fork
+  Creek), 174 falls + 1,091 dams; 12,258 fish pairs (TWRA trout stocking, EBTJV 2024 wild brook trout patches, GBIF);
+  `state_id` = TDEC assessment unit id (EPA ATTAINS 2026) on 111 lakes and 2,436 rivers; 82 older points inside TN
+  State NULL / LA / MN / KY / VA -> TN. Finishing fills: city, municipality / county, mouth road, 3DEP heights (+ the
+  new rows' points in neighbour states). **Applied to CTRL envionx 2026-11-28/30** (+ 10,560 map shapes, CTRL-only).
+  **Applied to production 2026-11-30** (no shapes; counts identical to CTRL); one-off scripts deleted. CLOSED.
+
 - 2026-11-26: **Step 8 of the env_service plan: the legacy water/weather objects are gone from the schema sources**
   (nothing reads or writes them since step 7 on 2026-11-25: the portals and docapi read env_service, the collectors
   write MySQL envdata, the fish model / map pins / data stamp read `env.StationState` / `env.StationDay`). Removed from
