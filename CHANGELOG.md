@@ -2,6 +2,30 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-11-30: **`sp_MergeLakes` rewritten: the survivor's values win, nothing that points at the merged row is lost**
+  (`script02_Proc.sql`; called by hand from `tools/lakeeditor.sql` and one-off merge scripts; signature unchanged).
+  Found testing `exec sp_MergeLakes 'e26952a3-…' (Leech Lake, MN import), '7caa9c49-…' (older LEECH LAKE)` on CTRL:
+  the survivor lost the merged row's map shape (`Lake_Shape` cascades), `state_id`, `geom` and its outflow to the Leech
+  River, and both of its points became the merged row's source point. Fixed:
+  - lake fields and Tributaries points fill only the survivor's gaps (source to source, mouth to mouth); an unlinked
+    survivor point gives way to the merged row's linked one; no self link is left on the survivor;
+  - `Lake_State` is moved (the old second block re-moved `lake_fish` instead, so water states were cascade-deleted);
+  - `Lake_Shape` united / moved; `lake_fish` keeps the survivor's row for a shared species and inserts the rest (so
+    `TR_insLakes_Fish` sets `IsFish` and `fish_location`), `lake_bytefish` follows; the merged GUID fills `secondary_id`;
+  - newly moved: `regulations` (its NO ACTION FK made the final delete fail), `fish_record` (cascade-deleted before),
+    `catch_memo`, `catch_pending_fish`, `user_spot`, `lake_map`, `fish_Rule`; unique-key duplicates are dropped;
+  - one transaction / savepoint: an error is still shown as the ErrorNumber ... ErrorMessage row (kept on request),
+    then the merge is rolled back and the error raised (before, the row was all, and the half-done merge stayed); a
+    missing survivor and the same id twice raise before anything is written instead of deleting the row.
+  - Still not covered: MySQL `news.lake_id` (news is not in SQL Server since 2026-09-21).
+  - Tests: new `UNIT_TESTS/unit_test@LakeMerge.sql` (12), all seen failing on the old procedure first;
+    `LakeCgndm` 11-12 and `LakeWaterfallDam` 10 still pass. Leech Lake merged in both orders on CTRL inside a rolled-back
+    transaction: shape, state_id, geom, outflow, 48 fish, 9 river links kept.
+  - **Applied 2026-11-30 (procedure only): CTRL envionx, local envionx, production** (DB_111487_fish: 124 columns
+    checked, new version confirmed). Leech Lake (e26952a3 into 7caa9c49) merged on CTRL, production and local envionx 2026-11-30
+    (prod: 48 fish, 9 links, Leech Lake River outflow, no reference left to the old id; one-off script deleted).
+  - `iscold` (on the live `Lake` tables, not in `script01_createTable.sql`) is not merged: schema drift, left as is.
+
 - 2026-11-26: **Step 8 of the env_service plan: the legacy water/weather objects are gone from the schema sources**
   (nothing reads or writes them since step 7 on 2026-11-25: the portals and docapi read env_service, the collectors
   write MySQL envdata, the fish model / map pins / data stamp read `env.StationState` / `env.StationDay`). Removed from
