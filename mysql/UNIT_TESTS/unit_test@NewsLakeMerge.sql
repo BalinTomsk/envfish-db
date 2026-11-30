@@ -3,7 +3,7 @@
 -- the merged lake to the survivor. Same arguments, same order as the MSSQL procedure.
 --
 -- STRUCTURE: one stored PROCEDURE per test, each with its own EXIT HANDLER and its own transaction, rolled back at
--- the end (see envfish-db/AGENTS.md "Structure MySQL unit tests"). Tests assert on the news rows, not on the
+-- the end (see envfish-db/CLAUDE.md "Structure MySQL unit tests"). Tests assert on the news rows, not on the
 -- procedure's result row (MySQL cannot capture a CALLed procedure's result set).
 SET NAMES utf8mb4;
 
