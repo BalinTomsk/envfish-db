@@ -2,6 +2,7 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+<<<<<<< Updated upstream
 - 2026-11-30: Added the authorized local-only native regulation editor contracts. Extended
   sp_regulation_upsert with optional editor identity/ID support while retaining docapi defaults;
   added clone/delete/load procedures and the shared zone-species function. Eight rollback-only
@@ -133,6 +134,13 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   147 k forecast rows): flow state, median, ratios and peak day identical for all 7,433 stations; pressure state,
   front date and season identical for all 69,630 station-days (3,455 fronts); strength differs by <= 0.01 on 2 %
   (mm rounding). Full fills: flow 15 s, pressure 14 s (47 s before the named-window rewrite).
+=======
+- 2026-11-26: **Montana water bodies** (data only, no object change; `us_import/montana.md`). USGS NHD + GNIS: 13,391
+  new rows (3,209 lakes, 10,182 rivers / channels), 121 filled, 13,500 shapes (CTRL only), 260 falls + 150 dams; MT FWP
+  stocking + Fish Distribution + GBIF: 20,613 fish pairs; `state_id` = MT FWP water LLID on 11,385 rows; rivers through
+  lakes (678 side-2 rows), 445 river sources = their water body, 81 State fixes, 1,353 GNIS places in `dbo.City`, city /
+  county / municipality / road / 3DEP height fills, 8 lake heights fixed. CTRL envionx + production applied (verified from prod_mt.log).
+>>>>>>> Stashed changes
 
 - 2026-11-21: **Account types, a bitmask (built, not on prod).** `dbo.UserType` (bit, code, name, sort: 1 registered,
   2 paid, 4 scientist, 8 editor, 16 ai_agent, 32 admin) and `dbo.Users.userType int` (default 1, any combination).
