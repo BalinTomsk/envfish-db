@@ -18,6 +18,12 @@ Split out of `AGENTS.md` for readability. Newest entries first.
     0 articles on e26952a3, 5 on 7caa9c49. The one-off `ADMIN_WRITE_news_merge_lakes.sql` is deleted. docapi's lake
     news panels show the change after their daily clear (`NewsCacheEvictor`).
 
+- 2026-11-30: Added the authorized local-only native regulation editor contracts. Extended
+  sp_regulation_upsert with optional editor identity/ID support while retaining docapi defaults;
+  added clone/delete/load procedures and the shared zone-species function. Eight rollback-only
+  regressions pass after failing first. The full suite has the same 15 failures as unchanged main.
+  See mssql/REGULATION_EDITOR_CONTRACTS.md. No production deployment or table changes.
+
 - 2026-11-30: **`sp_MergeLakes` rewritten: the survivor's values win, nothing that points at the merged row is lost**
   (`script02_Proc.sql`; called by hand from `tools/lakeeditor.sql` and one-off merge scripts; signature unchanged).
   Found testing `exec sp_MergeLakes 'e26952a3-…' (Leech Lake, MN import), '7caa9c49-…' (older LEECH LAKE)` on CTRL:

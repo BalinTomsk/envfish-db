@@ -2333,10 +2333,17 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_regulation_upsert' AND 
     DROP PROCEDURE dbo.sp_regulation_upsert
 GO
 CREATE PROCEDURE dbo.sp_regulation_upsert
-    @body nvarchar(max)
+    @body nvarchar(max),
+    @edit_id int = NULL,
+    @editor bit = 0
 WITH EXEC AS CALLER
 AS
 SET NOCOUNT ON
+-- docapi callers retain the one-argument, country-scoped upsert contract.
+-- FishFind.Web.Features.Water.NativeLakeRegulationEditorCommands additionally supplies
+-- @editor=1: legacy Editor/LakeRegulation.aspx matches identity without country,
+-- permits an explicit ID to change identity, and preserves that row's country.
+-- Authorization is enforced by the portal administrator allowlist, not this flag.
 BEGIN TRY
     IF @body IS NULL OR ISJSON(@body) = 0
     BEGIN
@@ -2348,7 +2355,7 @@ BEGIN TRY
 
     DECLARE @country char(2)   = ISNULL(JSON_VALUE(@body, '$.country'), N'CA');
     DECLARE @state char(2)     = JSON_VALUE(@body, '$.state');
-    DECLARE @year  smallint    = TRY_CONVERT(smallint, JSON_VALUE(@body, '$.year'));
+    DECLARE @year  smallint    = CASE WHEN @editor=1 THEN CONVERT(smallint, JSON_VALUE(@body, '$.year')) ELSE TRY_CONVERT(smallint, JSON_VALUE(@body, '$.year')) END;
     IF @year IS NULL
     BEGIN
         SELECT (SELECT CAST(NULL AS int) AS id, CAST(NULL AS varchar(20)) AS action,
@@ -2384,7 +2391,7 @@ BEGIN TRY
     END
 
     DECLARE @part            nvarchar(255) = ISNULL(JSON_VALUE(@body, '$.part'), N'');
-    DECLARE @resident        tinyint       = ISNULL(TRY_CONVERT(tinyint, JSON_VALUE(@body, '$.residentType')), 0);
+    DECLARE @resident        tinyint       = ISNULL(CASE WHEN @editor=1 THEN CONVERT(tinyint, JSON_VALUE(@body, '$.residentType')) ELSE TRY_CONVERT(tinyint, JSON_VALUE(@body, '$.residentType')) END, 0);
     DECLARE @dateStart       date          = TRY_CONVERT(date, JSON_VALUE(@body, '$.dateStart'));
     DECLARE @startText       varchar(64)   = JSON_VALUE(@body, '$.startText');
     DECLARE @dateEnd         date          = TRY_CONVERT(date, JSON_VALUE(@body, '$.dateEnd'));
@@ -2394,18 +2401,20 @@ BEGIN TRY
     DECLARE @consr           int           = TRY_CONVERT(int, JSON_VALUE(@body, '$.consr'));
     DECLARE @possessionSport int           = TRY_CONVERT(int, JSON_VALUE(@body, '$.possessionSport'));
     DECLARE @possessionConsr int           = TRY_CONVERT(int, JSON_VALUE(@body, '$.possessionConsr'));
-    DECLARE @minLengthCm     decimal(5,1)  = TRY_CONVERT(decimal(5,1), JSON_VALUE(@body, '$.minLengthCm'));
-    DECLARE @slotMinCm       decimal(5,1)  = TRY_CONVERT(decimal(5,1), JSON_VALUE(@body, '$.slotMinCm'));
-    DECLARE @slotMaxCm       decimal(5,1)  = TRY_CONVERT(decimal(5,1), JSON_VALUE(@body, '$.slotMaxCm'));
-    DECLARE @slotOverLimit   tinyint       = TRY_CONVERT(tinyint, JSON_VALUE(@body, '$.slotOverLimit'));
+    DECLARE @minLengthCm     decimal(5,1)  = CASE WHEN @editor=1 THEN CONVERT(decimal(5,1), JSON_VALUE(@body, '$.minLengthCm')) ELSE TRY_CONVERT(decimal(5,1), JSON_VALUE(@body, '$.minLengthCm')) END;
+    DECLARE @slotMinCm       decimal(5,1)  = CASE WHEN @editor=1 THEN CONVERT(decimal(5,1), JSON_VALUE(@body, '$.slotMinCm')) ELSE TRY_CONVERT(decimal(5,1), JSON_VALUE(@body, '$.slotMinCm')) END;
+    DECLARE @slotMaxCm       decimal(5,1)  = CASE WHEN @editor=1 THEN CONVERT(decimal(5,1), JSON_VALUE(@body, '$.slotMaxCm')) ELSE TRY_CONVERT(decimal(5,1), JSON_VALUE(@body, '$.slotMaxCm')) END;
+    DECLARE @slotOverLimit   tinyint       = CASE WHEN @editor=1 THEN CONVERT(tinyint, JSON_VALUE(@body, '$.slotOverLimit')) ELSE TRY_CONVERT(tinyint, JSON_VALUE(@body, '$.slotOverLimit')) END;
     DECLARE @methodFlags     tinyint       = TRY_CONVERT(tinyint, JSON_VALUE(@body, '$.methodFlags'));
     DECLARE @code            int           = TRY_CONVERT(int, JSON_VALUE(@body, '$.code'));
     DECLARE @link            nvarchar(255) = JSON_VALUE(@body, '$.link');
-    DECLARE @text            nvarchar(max) = JSON_VALUE(@body, '$.text');
+    DECLARE @text            nvarchar(max);
+    SELECT @text = [text] FROM OPENJSON(@body) WITH ([text] nvarchar(max) '$.text');
 
-    DECLARE @existingId int;
+    DECLARE @existingId int = CASE WHEN @editor = 1 THEN @edit_id END;
+    IF @existingId IS NULL
     SELECT TOP 1 @existingId = id FROM dbo.regulations
-    WHERE reg_year = @year AND country = @country
+    WHERE reg_year = @year AND (@editor = 1 OR country = @country)
       AND ((@state IS NULL AND state IS NULL) OR state = @state)
       AND ((@zone IS NULL AND zone_id IS NULL) OR zone_id = @zone)
       AND ((@lake IS NULL AND Lake_id IS NULL) OR Lake_id = @lake)
@@ -2432,6 +2441,8 @@ BEGIN TRY
     ELSE
     BEGIN
         UPDATE dbo.regulations SET
+            state = @state, zone_id = @zone, Lake_id = @lake, fish_id = @fish,
+            reg_year = @year, regulations_part = @part, resident_type = @resident,
             regulations_date_start = @dateStart, regulations_start = @startText,
             regulations_date_end   = @dateEnd,   regulations_end   = @endText,
             day_flags              = @dayFlags,
@@ -2452,11 +2463,96 @@ BEGIN TRY
     ) AS results;
 END TRY
 BEGIN CATCH
+    IF @editor=1 THROW; -- preserve legacy typed-parameter failures; do not clear invalid numeric limits
     SELECT ERROR_NUMBER()    AS ErrorNumber,    ERROR_SEVERITY() AS ErrorSeverity, ERROR_STATE()   AS ErrorState
          , ERROR_PROCEDURE() AS ErrorProcedure, ERROR_LINE()     AS ErrorLine,     ERROR_MESSAGE() AS ErrorMessage;
 END CATCH
 GO
 ------------------------------------------------------------------------------------------------------------------------------------------------------------
+-- Native counterparts of Editor/LakeRegulation.aspx commands.
+-- Caller: FishFind.Web.Features.Water.NativeLakeRegulationEditorCommands.SendAsync.
+-- The caller owns the transaction and administrator authorization.
+IF EXISTS (SELECT 1 FROM sys.procedures WHERE object_id=OBJECT_ID(N'dbo.sp_regulation_clone'))
+    DROP PROCEDURE dbo.sp_regulation_clone
+GO
+CREATE PROCEDURE dbo.sp_regulation_clone
+    @source uniqueidentifier, @target uniqueidentifier,
+    @copied int OUTPUT, @skipped int OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    INSERT dbo.regulations
+      (state,zone_id,Lake_id,fish_id,chain,reg_year,regulations_part,resident_type,
+       regulations_date_start,regulations_start,regulations_date_end,regulations_end,day_flags,
+       regulations_sport,regulations_consr,possession_sport,possession_consr,
+       min_length_cm,slot_min_cm,slot_max_cm,slot_over_limit,method_flags,
+       regulations_code,regulations_link,regulations_text)
+    SELECT s.state,s.zone_id,@target,s.fish_id,s.chain,s.reg_year,s.regulations_part,s.resident_type,
+       s.regulations_date_start,s.regulations_start,s.regulations_date_end,s.regulations_end,s.day_flags,
+       s.regulations_sport,s.regulations_consr,s.possession_sport,s.possession_consr,
+       s.min_length_cm,s.slot_min_cm,s.slot_max_cm,s.slot_over_limit,s.method_flags,
+       s.regulations_code,s.regulations_link,s.regulations_text
+    FROM dbo.regulations s
+    WHERE s.Lake_id=@source
+      AND (s.fish_id IS NULL OR EXISTS
+           (SELECT 1 FROM dbo.lake_fish lf WHERE lf.lake_id=@target AND lf.fish_id=s.fish_id))
+      AND NOT EXISTS
+          (SELECT 1 FROM dbo.regulations t WHERE t.Lake_id=@target AND t.reg_year=s.reg_year
+           AND ISNULL(t.zone_id,-1)=ISNULL(s.zone_id,-1)
+           AND ISNULL(CONVERT(char(36),t.fish_id),'')=ISNULL(CONVERT(char(36),s.fish_id),'')
+           AND t.regulations_part=s.regulations_part AND t.resident_type=s.resident_type
+           AND ISNULL(CONVERT(char(8),t.regulations_date_start,112),'')=
+               ISNULL(CONVERT(char(8),s.regulations_date_start,112),''));
+    SET @copied=@@ROWCOUNT;
+    SELECT @skipped=COUNT(*) FROM dbo.regulations s
+      WHERE s.Lake_id=@source AND s.fish_id IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM dbo.lake_fish lf WHERE lf.lake_id=@target AND lf.fish_id=s.fish_id);
+END
+GO
+
+IF EXISTS (SELECT 1 FROM sys.procedures WHERE object_id=OBJECT_ID(N'dbo.sp_regulation_delete'))
+    DROP PROCEDURE dbo.sp_regulation_delete
+GO
+CREATE PROCEDURE dbo.sp_regulation_delete @id int
+AS
+BEGIN
+    SET NOCOUNT ON;
+    -- ID-based deletion also applies to an inherited zone or province rule,
+    -- exactly as the legacy administrator editor does.
+    DELETE dbo.regulations WHERE id=@id;
+END
+GO
+-- Caller: FishFind.Web.Features.Water.NativeLakeRegulationEditorRepository.LoadAsync.
+-- Five result sets: header, fish catalogue, own fish, zone fish, all editable rules.
+-- Historical years remain present; the editor applies the legacy superseded styling.
+IF OBJECT_ID(N'dbo.sp_lake_regulation_editor_load',N'P') IS NOT NULL
+    DROP PROCEDURE dbo.sp_lake_regulation_editor_load
+GO
+CREATE PROCEDURE dbo.sp_lake_regulation_editor_load @lake uniqueidentifier, @extra_zone int=NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @state char(2);
+    SELECT TOP 1 @state=ISNULL(NULLIF(source_state,''),'ON') FROM dbo.vw_lake WHERE lake_id=@lake;
+    SELECT TOP 1 lake_name,ISNULL(NULLIF(source_state,''),'ON') AS state FROM dbo.vw_lake WHERE lake_id=@lake;
+    SELECT fish_id,fish_name FROM dbo.fish ORDER BY fish_name;
+    SELECT fish_id FROM dbo.fn_regulation_editor_fish(@lake,0);
+    SELECT fish_id FROM dbo.fn_regulation_editor_fish(@lake,1);
+    SELECT r.id,r.zone_id,r.Lake_id,r.fish_id,ISNULL(f.fish_name,'') AS fish_name,
+        r.reg_year,r.regulations_part,r.resident_type,r.regulations_date_start,r.regulations_start,
+        r.regulations_date_end,r.regulations_end,r.day_flags,r.regulations_sport,r.regulations_consr,
+        r.possession_sport,r.possession_consr,r.min_length_cm,r.slot_min_cm,r.slot_max_cm,
+        r.slot_over_limit,r.method_flags,r.regulations_code,r.regulations_link,r.regulations_text
+    FROM dbo.regulations r LEFT JOIN dbo.fish f ON f.fish_id=r.fish_id
+    WHERE r.Lake_id=@lake
+       OR (r.Lake_id IS NULL AND r.zone_id IS NOT NULL
+           AND (r.zone_id IN(SELECT zone_id FROM dbo.fn_GetAllLakeZones(@lake))
+                OR r.zone_id IN(SELECT zone FROM dbo.Tributaries WHERE lake_id=@lake AND zone IS NOT NULL)
+                OR r.zone_id=@extra_zone))
+       OR (r.Lake_id IS NULL AND r.zone_id IS NULL AND r.state=@state)
+    ORDER BY r.reg_year DESC,f.fish_name;
+END
+GO
 IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_del_river' AND type = 'P')
     DROP PROCEDURE dbo.sp_del_river
 GO
