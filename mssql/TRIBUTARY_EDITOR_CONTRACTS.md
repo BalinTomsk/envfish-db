@@ -38,7 +38,11 @@ test adds a real table constraint inside its rollback-only fixture; it asserts e
 so a missing procedure cannot produce a false pass.
 
 localhost/envionx held an older sp_add_tributary definition. It was refreshed from the existing
-versioned source before testing the wrapper. No remote database was changed.
+versioned source for the fresh-contract tests. A read-only production definition check confirmed that
+production still uses the older placeholder branch. A separate localhost transaction temporarily used
+that real production definition and compared native versus legacy Through operations: normalized rows,
+coordinates, elevations and trigger effects matched. Rollback restored the original local canonical
+procedure; its SHA-256 hash was verified unchanged. No remote database was changed.
 
 Fresh-schema autorun.bat: 713 PASS, 15 FAIL. The same 15 failures occur on the previously verified
 unchanged baseline; no new failures. The credentials-free worktree configuration has no SMTP sender
@@ -46,9 +50,12 @@ and sends no mail. Administrator browser parity remains a separate, pending chec
 
 ## Activation
 
-Apply the existing canonical sp_add_tributary definition and the two new editor procedures from
-script02_Proc.sql to the intended database before enabling TributaryEditor:NativeContracts.
-Production application requires separate explicit permission. ConnectionStrings:TributaryEditor
+Apply only sp_tributary_editor_add and sp_tributary_editor_delete from script02_Proc.sql to the
+intended database before enabling TributaryEditor:NativeContracts. Keep the deployed sp_add_tributary
+unchanged for migration parity: the wrapper inherits its existing behavior. Do not automatically
+refresh production's older reciprocal procedure from the canonical source as part of this migration;
+that behavior change needs separate review and permission. Production application requires explicit
+permission. ConnectionStrings:TributaryEditor
 can select a dedicated local database for the native editor.
 
 The default remains the staged legacy command implementation until activation. Source parity and
