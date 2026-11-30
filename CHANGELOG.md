@@ -2,6 +2,22 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-11-30: **MySQL news: `sp_MergeLakes(merged lake, survivor)`, the news half of a lake merge**
+  (`mysql/script02_Proc.sql`; called by hand from the Winhost control panel). Same name and argument order as the
+  MSSQL `dbo.sp_MergeLakes`, which cannot reach the news database: after `exec dbo.sp_MergeLakes @fromLake, @toLake`
+  run `CALL sp_MergeLakes('<fromLake>', '<toLake>')`. It moves every article on the merged water body to the survivor,
+  row by row by primary key (photo-BLOB rule), stores the id in lower case, and is not an edit (`news_stamp`, `stamp`,
+  `edit_stamp` stay). A NULL id or the same id twice is SQLSTATE 45000; a re-run moves 0. Result row: `moved`.
+  - Found after the Leech Lake merge (e26952a3 into 7caa9c49) left that lake's news on the deleted id.
+  - Tests: new `mysql/UNIT_TESTS/unit_test@NewsLakeMerge.sql` (6), seen failing first (procedure missing); whole
+    MySQL suite 54 PASS / 0 FAIL on a local MySQL 8.0.46. The control-panel script was rehearsed on a local copy
+    without the procedure: created it, moved 2 Leech articles (one stored in upper case), kept `edit_stamp`, re-run 0.
+  - `envdata` (water/weather) needs no merge: `station.lake_id` is rewritten from MSSQL `WaterStation` by the hourly
+    full station mirror (`env.fn_station_list`, the full list every run).
+  - **Applied to Winhost 2026-11-30 (by the user, MySQL Workbench)**: procedure created, Leech Lake call run; after:
+    0 articles on e26952a3, 5 on 7caa9c49. The one-off `ADMIN_WRITE_news_merge_lakes.sql` is deleted. docapi's lake
+    news panels show the change after their daily clear (`NewsCacheEvictor`).
+
 - 2026-11-30: Added the authorized local-only native regulation editor contracts. Extended
   sp_regulation_upsert with optional editor identity/ID support while retaining docapi defaults;
   added clone/delete/load procedures and the shared zone-species function. Eight rollback-only

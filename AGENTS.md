@@ -391,7 +391,8 @@ DDL directly to the live database without a matching, up-to-date script in this 
   hits the `news` table directly any more). `sp_news_doc_get`, `sp_news_list_json`, `sp_news_default`
   are called from `docapi`'s `MySqlNewsDocumentRepository`/`MySqlNewsQueryRepository` (same rule —
   see `efj-backend/service/docapi/AGENTS.md` → "MySQL backing for news reads" for the JSON shapes and
-  the CA-padding/home-page-assembly logic each mirrors from `mssql/`).
+  the CA-padding/home-page-assembly logic each mirrors from `mssql/`). `sp_MergeLakes(merged lake, survivor)`
+  is the news half of the MSSQL lake merge, run by hand after it with the same arguments (`docs/water-bodies.md`).
 - `script08_Data.sql` — seed/reference data (create when first needed)
 
 `mysql/generate_db_script_ffi2.cmd` + `mysql/dbcreator.cmd` (wired together by `mysql/build.cmd
