@@ -2,6 +2,12 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-11-30: Added local-only native tributary editor add/delete contracts, reusing
+  sp_add_tributary without changing its reciprocal rules. Savepoint rollback covers forward rows
+  and trigger effects; delete retains the legacy visibility/side guard. Eight regressions fail
+  first and pass afterward. Fresh-schema suite: 713 PASS and the same 15 baseline failures.
+  See mssql/TRIBUTARY_EDITOR_CONTRACTS.md. No production deployment or table changes.
+
 - 2026-11-30: **MySQL news: `sp_MergeLakes(merged lake, survivor)`, the news half of a lake merge**
   (`mysql/script02_Proc.sql`; called by hand from the Winhost control panel). Same name and argument order as the
   MSSQL `dbo.sp_MergeLakes`, which cannot reach the news database: after `exec dbo.sp_MergeLakes @fromLake, @toLake`
