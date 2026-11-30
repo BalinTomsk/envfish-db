@@ -2617,6 +2617,68 @@ BEGIN CATCH
 END CATCH;  
 GO 
 ------------------------------------------------------------------------------------------------------------------------------------------------------------
+-- Full legacy Editor/EditTributary.aspx Add operation; reciprocal rules remain in
+-- sp_add_tributary. Caller: FishFind.Web.Features.Water.NativeTributaryEditorCommands.
+-- The legacy Link operation deliberately inserts two forward side-1 rows.
+IF OBJECT_ID(N'dbo.sp_tributary_editor_add',N'P') IS NOT NULL
+    DROP PROCEDURE dbo.sp_tributary_editor_add
+GO
+CREATE PROCEDURE dbo.sp_tributary_editor_add
+    @main_lake_id uniqueidentifier, @lake_id uniqueidentifier, @type int,
+    @lat float=NULL, @lon float=NULL, @elevation float=NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF @type NOT IN(1,2,4,8,64) OR @type IS NULL
+        THROW 51000, 'Select a flow type and enter a valid water-body GUID.', 1;
+    DECLARE @entry int=@@TRANCOUNT, @row int;
+    IF @entry=0 BEGIN TRANSACTION;
+    ELSE SAVE TRANSACTION TributaryEditorAdd;
+    BEGIN TRY
+        INSERT dbo.Tributaries(Main_Lake_id,Lake_id,side,lat,lon,elevation)
+        VALUES(@main_lake_id,@lake_id,@type,@lat,@lon,@elevation);
+        SET @row=CONVERT(int,SCOPE_IDENTITY());
+
+        -- The shared procedure reports a failure as a row rather than raising.
+        -- Capture it so the forward row and any trigger effects are rolled back too.
+        DECLARE @errors TABLE(ErrorNumber int,ErrorSeverity int,ErrorState int,
+            ErrorProcedure nvarchar(128),ErrorLine int,ErrorMessage nvarchar(4000));
+        INSERT @errors EXEC dbo.sp_add_tributary @main_lake_id,@lake_id,@type,@lat,@lon;
+        IF EXISTS(SELECT 1 FROM @errors)
+            THROW 51001, 'The reciprocal tributary could not be added.', 1;
+        IF @entry=0 COMMIT TRANSACTION;
+        RETURN @row;
+    END TRY
+    BEGIN CATCH
+        IF XACT_STATE()=1
+        BEGIN
+            IF @entry=0 ROLLBACK TRANSACTION;
+            ELSE ROLLBACK TRANSACTION TributaryEditorAdd;
+        END
+        ELSE IF XACT_STATE()=-1 AND @entry=0 ROLLBACK TRANSACTION;
+        -- A doomed outer transaction belongs to the caller; never unwind it here.
+        THROW;
+    END CATCH;
+END
+GO
+
+-- Caller: FishFind.Web.Features.Water.NativeTributaryEditorCommands.
+-- Match the legacy fn_EditTributary visibility/side guard. Delete one selected row
+-- only; do not cascade to its counterpart or alter source/mouth placeholders.
+IF OBJECT_ID(N'dbo.sp_tributary_editor_delete',N'P') IS NOT NULL
+    DROP PROCEDURE dbo.sp_tributary_editor_delete
+GO
+CREATE PROCEDURE dbo.sp_tributary_editor_delete @lake uniqueidentifier,@row int
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DELETE t FROM dbo.Tributaries t
+    WHERE t.id=@row AND EXISTS
+        (SELECT 1 FROM dbo.fn_EditTributary(@lake) visible
+         WHERE visible.id=t.id AND visible.side<=8);
+    RETURN @@ROWCOUNT;
+END
+GO
 IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_assign_border' AND type = 'P')
     DROP PROCEDURE dbo.sp_assign_border
 GO

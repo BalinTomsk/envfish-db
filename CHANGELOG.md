@@ -2,6 +2,12 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-11-30: Added local-only native tributary editor add/delete contracts, reusing
+  sp_add_tributary without changing its reciprocal rules. Savepoint rollback covers forward rows
+  and trigger effects; delete retains the legacy visibility/side guard. Eight regressions fail
+  first and pass afterward. Fresh-schema suite: 713 PASS and the same 15 baseline failures.
+  See mssql/TRIBUTARY_EDITOR_CONTRACTS.md. No production deployment or table changes.
+
 - 2026-11-30: Added the authorized local-only native regulation editor contracts. Extended
   sp_regulation_upsert with optional editor identity/ID support while retaining docapi defaults;
   added clone/delete/load procedures and the shared zone-species function. Eight rollback-only
