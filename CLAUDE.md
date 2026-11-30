@@ -368,7 +368,7 @@ by three `docapi` read endpoints (`GET /api/v1/news/{id}`, `/news/list`, `/news/
 `MySqlNewsDocumentRepository`/`MySqlNewsQueryRepository` — see `efj-backend/service/docapi/CLAUDE.md`
 → "MySQL backing for news reads"); everything else still runs on `mssql/`. Unlike `mssql/`, this
 MySQL database is **not** distributed / peer-to-peer replicated — it is one flat remote schema
-hosted on Winhost (`my06.winhost.com`).
+hosted on Winhost (`<winhost-mysql-host>`).
 
 ### Golden rule: same schema-source discipline as `mssql/`
 
