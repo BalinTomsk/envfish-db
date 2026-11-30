@@ -1078,7 +1078,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
     reservation: a precomputed `dbo.Prime` catalogue (filled in bulk by C#) plus an ordinal counter
     bumped in a single atomic `UPDATE`, so a block is reserved without anyone generating or
     colliding. Prototyped against the same data at **3.9 ms/registration (~15,400/min)**. Not built.
-  - **DEPLOYED TO PRODUCTION 2026-09-04** (`s31.winhost.com` / `DB_111487_fish`), verified by
+  - **DEPLOYED TO PRODUCTION 2026-09-04** (`<winhost-mssql-host>` / `DB_111487_fish`), verified by
     re-reading the live schema: `dbo.UserPrimeList` present, `sp_user_prime_bounds` and
     `sp_user_prime_assign` both created 11:28:06, and `Users.UK_Users_prime` rebuilt as
     **filtered — `([prime]<>(0))`**. `Users_Prime.UK_Users_Prime` deliberately left unfiltered.
@@ -1175,7 +1175,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   resolve, disable revokes, enable restores, delete revokes permanently, re-issue revokes the old key,
   owner scoping, suspended/deleted owner, `no_user`/`suspended` statuses, expiry math is exactly 90
   days, an expired-but-never-disabled key stops resolving) - all PASS.
-  **Deployed to production** (`s31.winhost.com / DB_111487_fish`) via a transactional apply-script
+  **Deployed to production** (`<winhost-mssql-host> / DB_111487_fish`) via a transactional apply-script
   with a self-check before commit. An earlier same-day deploy attempt had reported success but the
   objects were never actually created on prod (confirmed missing by a follow-up read-only check); the
   base objects and the expiry addition were both (re-)applied and this time verified present. Full
