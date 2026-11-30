@@ -843,121 +843,269 @@ IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'sp_MergeLakes' AND xtype = 'P'
     DROP PROCEDURE dbo.sp_MergeLakes
 GO
 
+-- Merges a duplicate water body (@fromLake, deleted at the end) into the surviving one (@toLake).
+-- Called by hand (envfish-db/tools/lakeeditor.sql, Editor lake merge) and by one-off merge scripts.
+-- Rule: the survivor's own values win. The merged row only fills what the survivor lacks, and every row that points
+-- at the merged row follows the survivor:
+--   lake fields   : empty survivor fields (NULL, or '' for text) take the merged row's; its GUID becomes the survivor's
+--                   secondary_id when that is empty; CGNDB / CGNDM: the survivor keeps its keys, takes the merged row's
+--                   into the empty slots
+--   own points    : source to source, mouth to mouth (side 16 / 32): the survivor keeps its point and fills its empty
+--                   attributes; a survivor point linked to nothing gives way to the merged row's linked one (with its
+--                   point), so a lake keeps its outflow river; a missing survivor point is taken over
+--   links         : other water bodies' source / mouth rows and Lake.source / Lake.mouth -> survivor (never a self link)
+--   lake_fish     : species the survivor lacks (same fish + probability) are inserted, so TR_insLakes_Fish raises IsFish
+--                   and adds fish_location for its stations; a shared one keeps the survivor's row; lake_bytefish follows
+--   Lake_State    : a month the survivor has keeps its values and fills NULLs; other months move
+--   Lake_Shape    : a shape type the survivor has is united with the merged row's; a type it lacks is moved
+--   other tables  : WaterStation, spot, fish_spot, user_spot, catch_memo, catch_pending_fish, zone_regulations,
+--                   regulations, fish_record, fish_Rule, lake_image, lake_map, lake_waterfall, lake_dam (duplicates of
+--                   a survivor row are dropped where a unique key would refuse them)
+-- Not here: MySQL news.lake_id (news lives in MySQL; re-point it there).
+-- One transaction (a savepoint inside a caller's); any error rolls the merge back and is raised. A merged row that is
+-- already gone is a no-op; a missing survivor or the same id twice is an error.
 create PROCEDURE dbo.sp_MergeLakes @fromLake uniqueidentifier, @toLake uniqueidentifier
 WITH EXEC AS CALLER
-AS 
-BEGIN TRY  
-SET NOCOUNT ON
-    IF NOT EXISTS(SELECT * FROM lake where lake_id=@fromLake)
-        RETURN
+AS
+SET NOCOUNT ON;
+DECLARE @ownTran bit = 0;      -- 1 when this procedure opened the transaction itself
+DECLARE @saved   bit = 0;      -- 1 when it marked a savepoint inside a caller's transaction
+-- input checks: raised before anything is written (their own message says what is wrong)
+IF @fromLake IS NULL OR @toLake IS NULL
+BEGIN
+    RAISERROR('sp_MergeLakes: both water-body ids are required', 16, 1);
+    RETURN;
+END
+IF @fromLake = @toLake
+BEGIN
+    RAISERROR('sp_MergeLakes: a water body cannot be merged into itself', 16, 1);
+    RETURN;
+END
+IF NOT EXISTS (SELECT 1 FROM dbo.lake WHERE lake_id = @fromLake)
+    RETURN;                                                -- already merged: a re-run changes nothing
+IF NOT EXISTS (SELECT 1 FROM dbo.lake WHERE lake_id = @toLake)
+BEGIN
+    RAISERROR('sp_MergeLakes: the surviving water body does not exist', 16, 1);
+    RETURN;
+END
+BEGIN TRY
 
-     update WaterStation set lakeid= @toLake where lakeid = @fromLake 
+    -- ROLLBACK undoes only the outermost BEGIN TRANSACTION, so inside a caller's transaction use a savepoint
+    IF @@TRANCOUNT = 0
     BEGIN
-        delete from lake_fish where lake_id = @toLake
-            AND fish_id in (SELECT fish_id FROM lake_fish WHERE lake_id = @fromLake)
-        update lake_fish set lake_id = @toLake where lake_id = @fromLake 
+        BEGIN TRANSACTION;
+        SET @ownTran = 1;
     END
+    ELSE
     BEGIN
-        delete from lake_state where lake_id = @toLake
-            AND month in (SELECT month FROM lake_state WHERE lake_id = @fromLake)
-        update lake_fish set lake_id = @toLake where lake_id = @fromLake 
+        SAVE TRANSACTION merge_lakes;
+        SET @saved = 1;
     END
-    update spot set lake_id = @toLake where lake_id = @fromLake
-    update zone_regulations set lake_id = @toLake where lake_id = @fromLake
-    update lake SET source=@toLake where source=@fromLake
-    update lake SET mouth=@toLake where mouth=@fromLake
-    -- fish_spot was re-pointed on production but the line had never reached this script (drift
-    -- found 2026-08-11 while retiring Parking_Spot, whose own line stood right below this one).
-    update fish_spot SET  lake_id=@toLake where lake_id=@fromLake
-    -- waterfalls and dams follow the surviving water body (deleting @fromLake below would only unlink them)
-    update lake_waterfall SET lake_id=@toLake, lake_waterfall_stamp=GETUTCDATE() where lake_id=@fromLake
-    update lake_dam       SET lake_id=@toLake, lake_dam_stamp=GETUTCDATE()       where lake_id=@fromLake
 
-    update t set t.phosphorus=COALESCE(s.phosphorus, t.phosphorus )
-	           , t.PH=COALESCE(s.PH, t.PH )
-	           , t.TDS=COALESCE(s.TDS, t.TDS )
-	           , t.Conductivity=COALESCE(s.Conductivity, t.Conductivity )
-	           , t.Alkalinity=COALESCE(s.Alkalinity, t.Alkalinity )
-	           , t.Hardness=COALESCE(s.Hardness, t.Hardness )
-	           , t.Sodium=COALESCE(s.Sodium, t.Sodium )
-	           , t.Chloride=COALESCE(s.Chloride, t.Chloride )
-	           , t.Bicarbonate=COALESCE(s.Bicarbonate, t.Bicarbonate )
-	           , t.transparency=COALESCE(s.transparency, t.transparency )
-	           , t.oxygen=COALESCE(s.oxygen, t.oxygen )
-	           , t.Salinity=COALESCE(s.Salinity, t.Salinity )
-	    FROM lake_state t, lake_state s WHERE t.lake_id = @toLake AND s.lake_id = @fromLake
-
-    update t set t.link = s.link 
-            , t.length=COALESCE(s.length, t.length )
-            , t.depth=COALESCE(s.depth, t.depth )
-            , t.width=COALESCE(s.width, t.width )
-
-            , t.old_id=COALESCE(s.old_id, t.old_id )
-            , t.basin=COALESCE(s.basin, t.basin )
-            , t.descript=COALESCE(s.descript, t.descript )
-            , t.IsFish=COALESCE(s.IsFish, t.IsFish )
-            , t.regulations=COALESCE(s.regulations, t.regulations )
-            , t.link_reg=COALESCE(s.link_reg, t.link_reg )
-            , t.drainage=COALESCE(s.drainage, t.drainage )
-            , t.Discharge=COALESCE(s.Discharge, t.Discharge )
-            , t.watershield=COALESCE(s.watershield, t.watershield )
-            , t.fishing=COALESCE(s.fishing, t.fishing )
-            , t.Volume=COALESCE(s.Volume, t.Volume )
-            , t.Shoreline=COALESCE(s.Shoreline, t.Shoreline )
-            , t.surface=COALESCE(s.surface, t.surface )
-            , t.isWell=COALESCE(s.isWell, t.isWell )
-            , t.lake_road_access=COALESCE(s.lake_road_access, t.lake_road_access )
-    FROM lake t, lake s WHERE t.lake_id = @toLake AND s.lake_id = @fromLake
-
-    update t set
-        t.location = COALESCE(f.location, t.location)
-        , t.lat = COALESCE(f.lat, t.lat )
-        , t.lon = COALESCE(f.lon, t.lon )
-        , t.elevation = COALESCE(f.elevation, t.elevation )
-        , t.State= COALESCE(f.State, t.State)
-        , t.zone = COALESCE(f.zone, t.zone )
-        , t.city = COALESCE(f.city, t.city)
-        , t.Country = COALESCE(f.Country, t.Country)
-        , t.county = COALESCE(f.county, t.county)
-        , t.descript = COALESCE(f.descript, t.descript )
-        , t.district = COALESCE(f.district, t.district )
-        , t.municipality = COALESCE(f.municipality, t.municipality )
-        , t.region = COALESCE(f.region, t.region )
-        FROM tributaries t, tributaries f 
-        where t.main_lake_id = @toLake AND t.lake_id = @toLake 
-        AND f.main_lake_id = @fromLake AND f.lake_id = @fromLake
-
-    update [dbo].[lake_image] set lake_image_ownerid = @toLake where lake_image_ownerid = @fromLake
-    update tributaries set main_lake_id = @toLake where main_lake_id <> lake_id AND main_lake_id = @fromLake  AND side NOT IN( 32, 16 )
-    update tributaries set lake_id = @toLake where main_lake_id <> lake_id AND lake_id = @fromLake
-
-    update tributaries set lake_id = @toLake where main_lake_id <> lake_id AND lake_id = @fromLake
-
-    delete from tributaries where main_lake_id = @fromLake
-    delete from tributaries where lake_id = @fromLake
+    -- 1. lake fields: the survivor's win, the merged row fills the gaps (IsFish / noFish follow lake_fish's triggers)
+    UPDATE t SET
+          link             = COALESCE(NULLIF(t.link, N''), s.link)
+        , length           = COALESCE(t.length, s.length)
+        , depth            = COALESCE(t.depth, s.depth)
+        , width            = COALESCE(t.width, s.width)
+        , old_id           = COALESCE(NULLIF(t.old_id, ''), s.old_id)
+        , basin            = COALESCE(NULLIF(t.basin, ''), s.basin)
+        , descript         = COALESCE(NULLIF(t.descript, N''), s.descript)
+        , regulations      = COALESCE(NULLIF(t.regulations, N''), s.regulations)
+        , link_reg         = COALESCE(NULLIF(t.link_reg, N''), s.link_reg)
+        , drainage         = COALESCE(NULLIF(t.drainage, N''), s.drainage)
+        , Discharge        = COALESCE(NULLIF(t.Discharge, N''), s.Discharge)
+        , watershield      = COALESCE(NULLIF(t.watershield, N''), s.watershield)
+        , fishing          = COALESCE(NULLIF(t.fishing, N''), s.fishing)
+        , Volume           = COALESCE(t.Volume, s.Volume)
+        , Shoreline        = COALESCE(t.Shoreline, s.Shoreline)
+        , surface          = COALESCE(t.surface, s.surface)
+        , lake_road_access = COALESCE(NULLIF(t.lake_road_access, N''), s.lake_road_access)
+        , geom             = CASE WHEN t.geom IS NULL THEN s.geom ELSE t.geom END
+        , native           = COALESCE(NULLIF(t.native, N''), s.native)
+        , isWell           = COALESCE(t.isWell, s.isWell)
+        , french_name      = COALESCE(NULLIF(t.french_name, N''), s.french_name)
+        , alt_name         = COALESCE(NULLIF(t.alt_name, N''), s.alt_name)
+        , isolated         = COALESCE(t.isolated, s.isolated)
+        , former_name      = COALESCE(NULLIF(t.former_name, N''), s.former_name)
+        , spanish_name     = COALESCE(NULLIF(t.spanish_name, N''), s.spanish_name)
+        , original_name    = COALESCE(NULLIF(t.original_name, N''), s.original_name)
+        , state_id         = COALESCE(NULLIF(t.state_id, ''), s.state_id)
+        , secondary_id     = COALESCE(t.secondary_id, @fromLake)
+    FROM dbo.lake t JOIN dbo.lake s ON s.lake_id = @fromLake
+    WHERE t.lake_id = @toLake;
 
     -- CGNDB keys (one per province): the target keeps its own, then takes the source's into the empty slots,
     -- CGNDB first, then CGNDM (Reindeer Lake: MB GAWWT + SK HAINF). The source's keys are cleared first --
     -- UK_lake_CGNDB / UK_lake_CGNDM refuse one key on two rows. A third distinct key cannot be kept.
     DECLARE @codes TABLE (ord int IDENTITY, code varchar(10));
     INSERT INTO @codes (code)
-        SELECT v.code FROM lake l CROSS APPLY (VALUES (1, l.CGNDB), (2, l.CGNDM)) v(n, code)
+        SELECT v.code FROM dbo.lake l CROSS APPLY (VALUES (1, l.CGNDB), (2, l.CGNDM)) v(n, code)
          WHERE l.lake_id = @toLake AND NULLIF(RTRIM(v.code), '') IS NOT NULL ORDER BY v.n;
     INSERT INTO @codes (code)
-        SELECT v.code FROM lake l CROSS APPLY (VALUES (1, l.CGNDB), (2, l.CGNDM)) v(n, code)
+        SELECT v.code FROM dbo.lake l CROSS APPLY (VALUES (1, l.CGNDB), (2, l.CGNDM)) v(n, code)
          WHERE l.lake_id = @fromLake AND NULLIF(RTRIM(v.code), '') IS NOT NULL
            AND v.code NOT IN (SELECT code FROM @codes) ORDER BY v.n;
-    update lake set CGNDB = NULL, CGNDM = NULL where lake_id = @fromLake
-    update lake set CGNDB = (SELECT code FROM @codes WHERE ord = 1)
-                  , CGNDM = (SELECT code FROM @codes WHERE ord = 2)
-        where lake_id = @toLake
+    UPDATE dbo.lake SET CGNDB = NULL, CGNDM = NULL WHERE lake_id = @fromLake;
+    UPDATE dbo.lake SET CGNDB = (SELECT code FROM @codes WHERE ord = 1)
+                      , CGNDM = (SELECT code FROM @codes WHERE ord = 2)
+     WHERE lake_id = @toLake;
 
-    delete from lake where lake_id = @fromLake
+    -- 2. links of other water bodies (and the survivor's own point linked to the merged row) -> survivor;
+    --    TR_UPD_Tributaries sets their Lake.source / Lake.mouth
+    UPDATE dbo.Tributaries SET Lake_id = @toLake WHERE Lake_id = @fromLake AND Main_Lake_id <> @fromLake;
+    UPDATE dbo.lake SET mouth  = @toLake WHERE mouth  = @fromLake AND lake_id NOT IN (@fromLake, @toLake);
+    UPDATE dbo.lake SET source = @toLake WHERE source = @fromLake AND lake_id NOT IN (@fromLake, @toLake);
+
+    -- 3. own points, side by side (UK_Tributaries_Source / _Mouth: one per water body and side)
+    DECLARE @side int = 16;
+    WHILE @side IN (16, 32)
+    BEGIN
+        IF EXISTS (SELECT 1 FROM dbo.Tributaries WHERE Main_Lake_id = @fromLake AND side = @side)
+        BEGIN
+            -- a survivor point linked to nothing gives way to the merged row's linked point
+            DELETE t FROM dbo.Tributaries t
+             WHERE t.Main_Lake_id = @toLake AND t.side = @side AND t.Lake_id = @toLake
+               AND EXISTS (SELECT 1 FROM dbo.Tributaries f WHERE f.Main_Lake_id = @fromLake AND f.side = @side
+                                                            AND f.Lake_id NOT IN (@fromLake, @toLake));
+            IF EXISTS (SELECT 1 FROM dbo.Tributaries WHERE Main_Lake_id = @toLake AND side = @side)
+                UPDATE t SET
+                      lat          = CASE WHEN t.lat IS NULL THEN f.lat ELSE t.lat END
+                    , lon          = CASE WHEN t.lat IS NULL THEN f.lon ELSE t.lon END
+                    , State        = CASE WHEN t.lat IS NULL THEN COALESCE(f.State, t.State) ELSE COALESCE(t.State, f.State) END
+                    , Country      = CASE WHEN t.lat IS NULL THEN COALESCE(f.Country, t.Country) ELSE COALESCE(t.Country, f.Country) END
+                    , location     = COALESCE(NULLIF(t.location, N''), f.location)
+                    , elevation    = COALESCE(t.elevation, f.elevation)
+                    , zone         = COALESCE(t.zone, f.zone)
+                    , city         = COALESCE(NULLIF(t.city, N''), f.city)
+                    , county       = COALESCE(NULLIF(t.county, N''), f.county)
+                    , descript     = COALESCE(NULLIF(t.descript, N''), f.descript)
+                    , district     = COALESCE(NULLIF(t.district, N''), f.district)
+                    , municipality = COALESCE(NULLIF(t.municipality, N''), f.municipality)
+                    , region       = COALESCE(NULLIF(t.region, N''), f.region)
+                    , coast        = COALESCE(NULLIF(t.coast, ''), f.coast)
+                    , road         = COALESCE(NULLIF(t.road, N''), f.road)
+                FROM dbo.Tributaries t JOIN dbo.Tributaries f ON f.Main_Lake_id = @fromLake AND f.side = @side
+                WHERE t.Main_Lake_id = @toLake AND t.side = @side;
+            ELSE
+                UPDATE dbo.Tributaries
+                   SET Main_Lake_id = @toLake, Lake_id = CASE WHEN Lake_id = @fromLake THEN @toLake ELSE Lake_id END
+                 WHERE Main_Lake_id = @fromLake AND side = @side;
+        END
+        SET @side = @side * 2;
+    END
+    -- other rows the merged row owns (not its source / mouth)
+    UPDATE dbo.Tributaries SET Main_Lake_id = @toLake
+     WHERE Main_Lake_id = @fromLake AND Lake_id <> @fromLake AND side NOT IN (16, 32);
+    DELETE FROM dbo.Tributaries WHERE Main_Lake_id = @fromLake;
+    -- the survivor never flows into / out of itself or the merged row
+    UPDATE dbo.lake SET mouth  = NULL WHERE lake_id = @toLake AND mouth  IN (@fromLake, @toLake);
+    UPDATE dbo.lake SET source = NULL WHERE lake_id = @toLake AND source IN (@fromLake, @toLake);
+
+    -- 4. fish: a shared row (same fish + probability) stays the survivor's and takes the bytefish months it lacks
+    INSERT INTO dbo.lake_bytefish (lake_fish_id, month, bytefish1_id, bytefish2_id, bytefish3_id)
+        SELECT t.lake_fish_id, b.month, b.bytefish1_id, b.bytefish2_id, b.bytefish3_id
+          FROM dbo.lake_fish s
+          JOIN dbo.lake_fish t ON t.lake_Id = @toLake AND t.fish_Id = s.fish_Id AND t.probability = s.probability
+          JOIN dbo.lake_bytefish b ON b.lake_fish_id = s.lake_fish_id
+         WHERE s.lake_Id = @fromLake
+           AND NOT EXISTS (SELECT 1 FROM dbo.lake_bytefish x WHERE x.lake_fish_id = t.lake_fish_id AND x.month = b.month);
+    DECLARE @newFish TABLE (lake_fish_id uniqueidentifier, fish_Id uniqueidentifier, probability tinyint);
+    INSERT INTO dbo.lake_fish (lake_Id, fish_Id, created, link, probability, probability_source_type, spawn,
+                               tributaries, forbidden, Distribution, note, status, method, last_catch, stamp)
+        OUTPUT inserted.lake_fish_id, inserted.fish_Id, inserted.probability INTO @newFish
+        SELECT @toLake, s.fish_Id, s.created, s.link, s.probability, s.probability_source_type, s.spawn,
+               s.tributaries, s.forbidden, s.Distribution, s.note, s.status, s.method, s.last_catch, s.stamp
+          FROM dbo.lake_fish s
+         WHERE s.lake_Id = @fromLake
+           AND NOT EXISTS (SELECT 1 FROM dbo.lake_fish t WHERE t.lake_Id = @toLake AND t.fish_Id = s.fish_Id
+                                                           AND t.probability = s.probability);
+    INSERT INTO dbo.lake_bytefish (lake_fish_id, month, bytefish1_id, bytefish2_id, bytefish3_id)
+        SELECT n.lake_fish_id, b.month, b.bytefish1_id, b.bytefish2_id, b.bytefish3_id
+          FROM @newFish n
+          JOIN dbo.lake_fish s ON s.lake_Id = @fromLake AND s.fish_Id = n.fish_Id AND s.probability = n.probability
+          JOIN dbo.lake_bytefish b ON b.lake_fish_id = s.lake_fish_id;
+    DELETE FROM dbo.lake_fish WHERE lake_Id = @fromLake;   -- FK_lake_bytefish cascades the old bytefish rows
+
+    -- 5. water state by month
+    UPDATE t SET
+          PH = COALESCE(t.PH, s.PH), phosphorus = COALESCE(t.phosphorus, s.phosphorus), TDS = COALESCE(t.TDS, s.TDS)
+        , Conductivity = COALESCE(t.Conductivity, s.Conductivity), Alkalinity = COALESCE(t.Alkalinity, s.Alkalinity)
+        , Hardness = COALESCE(t.Hardness, s.Hardness), Sodium = COALESCE(t.Sodium, s.Sodium)
+        , Chloride = COALESCE(t.Chloride, s.Chloride), Bicarbonate = COALESCE(t.Bicarbonate, s.Bicarbonate)
+        , transparency = COALESCE(t.transparency, s.transparency), oxygen = COALESCE(t.oxygen, s.oxygen)
+        , Salinity = COALESCE(t.Salinity, s.Salinity), clarity = COALESCE(t.clarity, s.clarity)
+        , velocity = COALESCE(t.velocity, s.velocity), water_degree = COALESCE(t.water_degree, s.water_degree)
+        , air_degree = COALESCE(t.air_degree, s.air_degree), cold_cool = COALESCE(t.cold_cool, s.cold_cool)
+        , flow_stand = COALESCE(t.flow_stand, s.flow_stand)
+    FROM dbo.Lake_State t JOIN dbo.Lake_State s ON s.Lake_id = @fromLake AND s.month = t.month
+    WHERE t.Lake_id = @toLake;
+    DELETE s FROM dbo.Lake_State s
+     WHERE s.Lake_id = @fromLake AND EXISTS (SELECT 1 FROM dbo.Lake_State t WHERE t.Lake_id = @toLake AND t.month = s.month);
+    UPDATE dbo.Lake_State SET Lake_id = @toLake WHERE Lake_id = @fromLake;
+
+    -- 6. shapes: unite a type the survivor has (into its first shape of that type), move the others
+    UPDATE k SET Lake_Shape_shape = k.Lake_Shape_shape.STUnion(u.shape), Lake_Shape_stamp = SYSUTCDATETIME()
+    FROM dbo.Lake_Shape k
+    JOIN (SELECT ISNULL(Lake_Shape_type, -1) AS typ, geography::UnionAggregate(Lake_Shape_shape) AS shape
+            FROM dbo.Lake_Shape WHERE lake_id = @fromLake GROUP BY ISNULL(Lake_Shape_type, -1)) u
+      ON u.typ = ISNULL(k.Lake_Shape_type, -1)
+    WHERE k.lake_id = @toLake
+      AND k.Lake_Shape_id = (SELECT MIN(x.Lake_Shape_id) FROM dbo.Lake_Shape x
+                              WHERE x.lake_id = @toLake AND ISNULL(x.Lake_Shape_type, -1) = u.typ);
+    DELETE s FROM dbo.Lake_Shape s
+     WHERE s.lake_id = @fromLake
+       AND EXISTS (SELECT 1 FROM dbo.Lake_Shape k WHERE k.lake_id = @toLake
+                                                    AND ISNULL(k.Lake_Shape_type, -1) = ISNULL(s.Lake_Shape_type, -1));
+    UPDATE dbo.Lake_Shape SET lake_id = @toLake WHERE lake_id = @fromLake;
+
+    -- 7. everything else that points at the merged row
+    UPDATE dbo.WaterStation       SET lakeid = @toLake                     WHERE lakeid = @fromLake;
+    UPDATE dbo.spot               SET lake_id = @toLake                    WHERE lake_id = @fromLake;
+    UPDATE dbo.fish_spot          SET lake_id = @toLake                    WHERE lake_id = @fromLake;
+    UPDATE dbo.user_spot          SET user_spot_lake_id = @toLake          WHERE user_spot_lake_id = @fromLake;
+    UPDATE dbo.catch_memo         SET catch_memo_lake_id = @toLake         WHERE catch_memo_lake_id = @fromLake;
+    UPDATE dbo.catch_pending_fish SET catch_pending_fish_lake_id = @toLake WHERE catch_pending_fish_lake_id = @fromLake;
+    UPDATE dbo.zone_regulations   SET lake_id = @toLake                    WHERE lake_id = @fromLake;
+    UPDATE dbo.fish_Rule          SET lake_id = @toLake                    WHERE lake_id = @fromLake;
+    UPDATE dbo.lake_image         SET lake_image_ownerid = @toLake         WHERE lake_image_ownerid = @fromLake;
+    UPDATE dbo.lake_waterfall SET lake_id = @toLake, lake_waterfall_stamp = GETUTCDATE() WHERE lake_id = @fromLake;
+    UPDATE dbo.lake_dam       SET lake_id = @toLake, lake_dam_stamp = GETUTCDATE()       WHERE lake_id = @fromLake;
+    -- unique keys that include the lake: drop the merged row's duplicates of a survivor row, move the rest
+    DELETE m FROM dbo.lake_map m
+     WHERE m.lake_map_ownerid = @fromLake
+       AND EXISTS (SELECT 1 FROM dbo.lake_map k WHERE k.lake_map_ownerid = @toLake AND k.lake_map_hash = m.lake_map_hash);
+    UPDATE dbo.lake_map SET lake_map_ownerid = @toLake WHERE lake_map_ownerid = @fromLake;
+    DELETE r FROM dbo.fish_record r
+     WHERE r.lake_id = @fromLake
+       AND EXISTS (SELECT 1 FROM dbo.fish_record k WHERE k.lake_id = @toLake AND k.fish_id = r.fish_id AND k.stamp = r.stamp);
+    UPDATE dbo.fish_record SET lake_id = @toLake WHERE lake_id = @fromLake;
+    DELETE r FROM dbo.regulations r                        -- UIX_reg_no_fish / UIX_reg_with_fish (NULLs compare equal)
+     WHERE r.Lake_id = @fromLake
+       AND EXISTS (SELECT 1 FROM dbo.regulations k
+                    WHERE k.Lake_id = @toLake
+                      AND EXISTS (SELECT k.reg_year, k.country, k.state, k.zone_id, k.fish_id, k.regulations_part,
+                                         k.resident_type, k.regulations_date_start
+                                  INTERSECT
+                                  SELECT r.reg_year, r.country, r.state, r.zone_id, r.fish_id, r.regulations_part,
+                                         r.resident_type, r.regulations_date_start));
+    UPDATE dbo.regulations SET Lake_id = @toLake WHERE Lake_id = @fromLake;
+
+    -- 8. the merged row (TR_DEL_Lake removes whatever of its own is left)
+    DELETE FROM dbo.lake WHERE lake_id = @fromLake;
+
+    IF @ownTran = 1 COMMIT TRANSACTION;
 END TRY
 BEGIN CATCH
+    -- what went wrong, as a result row (where and why); then the merge is undone and the error raised
     SELECT ERROR_NUMBER()    AS ErrorNumber,    ERROR_SEVERITY() AS ErrorSeverity, ERROR_STATE()   AS ErrorState
          , ERROR_PROCEDURE() AS ErrorProcedure, ERROR_LINE()     AS ErrorLine,     ERROR_MESSAGE() AS ErrorMessage;
-END CATCH;     
+    IF @ownTran = 1 AND @@TRANCOUNT > 0
+        ROLLBACK TRANSACTION;
+    ELSE IF @saved = 1 AND XACT_STATE() = 1
+        ROLLBACK TRANSACTION merge_lakes;           -- only this merge's writes; a doomed (-1) transaction is the caller's
+    THROW;
+END CATCH;
 GO
 ---------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'sp_update_fish_general' AND xtype = 'P')
