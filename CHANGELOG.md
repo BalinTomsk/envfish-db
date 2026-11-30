@@ -2,6 +2,12 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-11-30: Added the authorized local-only native regulation editor contracts. Extended
+  sp_regulation_upsert with optional editor identity/ID support while retaining docapi defaults;
+  added clone/delete/load procedures and the shared zone-species function. Eight rollback-only
+  regressions pass after failing first. The full suite has the same 15 failures as unchanged main.
+  See mssql/REGULATION_EDITOR_CONTRACTS.md. No production deployment or table changes.
+
 - 2026-11-26: **Step 8 of the env_service plan: the legacy water/weather objects are gone from the schema sources**
   (nothing reads or writes them since step 7 on 2026-11-25: the portals and docapi read env_service, the collectors
   write MySQL envdata, the fish model / map pins / data stamp read `env.StationState` / `env.StationDay`). Removed from

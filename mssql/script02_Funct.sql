@@ -7182,3 +7182,26 @@ BEGIN
        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES );
 END
 GO
+-- Caller: sp_lake_regulation_editor_load, FishFind.Web LakeRegulationEditorRepository.
+-- Mirrors legacy LoadLakeFishIds / LoadZoneFishIds, including cross-end zone matches.
+IF OBJECT_ID(N'dbo.fn_regulation_editor_fish') IS NOT NULL
+    DROP FUNCTION dbo.fn_regulation_editor_fish
+GO
+CREATE FUNCTION dbo.fn_regulation_editor_fish(@lake uniqueidentifier, @zone bit)
+RETURNS TABLE
+AS RETURN
+(
+    SELECT DISTINCT p.fish_id
+    FROM dbo.lake_fish p
+    WHERE (@zone=0 AND p.lake_id=@lake)
+       OR (@zone=1 AND EXISTS
+          (SELECT 1 FROM dbo.vw_lake v
+           WHERE v.lake_id=p.lake_id
+             AND (v.source_zone IN
+                    (SELECT source_zone FROM dbo.vw_lake WHERE lake_id=@lake
+                     UNION SELECT mouth_zone FROM dbo.vw_lake WHERE lake_id=@lake)
+                  OR v.mouth_zone IN
+                    (SELECT source_zone FROM dbo.vw_lake WHERE lake_id=@lake
+                     UNION SELECT mouth_zone FROM dbo.vw_lake WHERE lake_id=@lake))))
+)
+GO
