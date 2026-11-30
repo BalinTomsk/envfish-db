@@ -50,5 +50,3 @@ LEGACY-RUNTIME-DEPENDENCIES.md. A local database test does not establish complet
 4. Verify all three scopes as administrator against legacy and production at matching viewport/state.
 
 Without the activation flag, the existing bridge remains available while deployment is pending.
-
-

@@ -196,4 +196,3 @@ IF @pass=1 PRINT 'TEST 8 PASS ['+CAST(@ElapsedMs AS varchar)+'ms]: overflowing e
 ELSE RAISERROR('TEST 8 FAIL [%dms]: overflowing editor size must fail without a write',16,1,@ElapsedMs);
 IF @@TRANCOUNT>0 ROLLBACK TRAN RegEditor_Test8;
 GO
-
