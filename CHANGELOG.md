@@ -2,6 +2,10 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-01: New index `IDX_Tributaries_Edit` on `dbo.Tributaries ([Country], [State]) INCLUDE (Main_Lake_id,
+  Lake_id)` for the lake editor (`mssql/script01_createTable.sql`). Fresh build from the sources is clean and has the
+  index; the unit test suite was not run. Not applied to CTRL or production.
+
 - 2026-11-30: Added local-only native tributary editor add/delete contracts, reusing
   sp_add_tributary without changing its reciprocal rules. Savepoint rollback covers forward rows
   and trigger effects; delete retains the legacy visibility/side guard. Eight regressions fail
