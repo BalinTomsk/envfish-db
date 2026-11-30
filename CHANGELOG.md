@@ -2,6 +2,12 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-11-30: **envdata weather history kept 30 days, not 15** (rule: every station has a month of weather history).
+  `sp_clean_old_weather_data(NULL)` now deletes `weather_day` / `station_pressure_day` older than 30 days, and the
+  all-stations `sp_fill_pressure_state` run deletes pressure history older than 30 days (it also cut at 15). Tests:
+  `unit_test@EnvdataRetention.sql` TEST 3 (30-day boundary) and `unit_test@EnvdataPressure.sql` TEST 12 (new), both
+  failing first; envdata suite 70 PASS. Days already deleted on the droplet do not come back; they need a backfill.
+
 <<<<<<< Updated upstream
 - 2026-11-30: Added the authorized local-only native regulation editor contracts. Extended
   sp_regulation_upsert with optional editor identity/ID support while retaining docapi defaults;
