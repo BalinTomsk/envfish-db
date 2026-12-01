@@ -2,6 +2,10 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+## 2026-12-01 — staged native water-body photo editor
+
+Added reusable vw_lake_image for native photo listing/count/owner-checked reads and deletion. Uploads reuse sp_add_lake_image unchanged. Four failing-first transaction tests pass; fresh suite has 734 PASS and the same 15 baseline failures. Core image fixtures match compiled legacy byte-for-byte. Local install only; no production deployment. See mssql/LAKE_PHOTO_EDITOR_CONTRACTS.md.
+
 ## 2026-12-01 — staged native water-body description save
 
 Added sp_lake_description_save for Core NativeLakeDescriptionCommands, preserving legacy ordered blocks, station assignments, live NoFish guard, secondary-ID warning and existing finalization. Eight failing-first rollback-only regressions pass; fresh suite has 730 PASS and the same 15 baseline failures. Local install/testing only; production is unchanged. See mssql/LAKE_DESCRIPTION_EDITOR_CONTRACTS.md.
