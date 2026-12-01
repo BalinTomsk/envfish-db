@@ -2,6 +2,13 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-01: Added the native habitat editor save contract, reusing sp_update_interval and
+  preserving TFishEditor field/rule scope, display-name audit and best-effort save phases.
+  Reconciled the schema source's fish_Rule.editor type to the read-only verified deployed
+  varchar(128); no live ALTER. Nine regressions fail first and pass afterward. Fresh-schema
+  suite: 722 PASS, the same 15 baseline failures. See mssql/FISH_HABITAT_EDITOR_CONTRACTS.md.
+  No production deployment or data changes.
+
 - 2026-12-01: New index `IDX_Tributaries_Edit` on `dbo.Tributaries ([Country], [State]) INCLUDE (Main_Lake_id,
   Lake_id)` for the lake editor (`mssql/script01_createTable.sql`). Fresh build from the sources is clean and has the
   index; the unit test suite was not run. Not applied to CTRL or production.
