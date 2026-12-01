@@ -409,7 +409,7 @@ CREATE TABLE fish_Rule
     spawnsIn    int,           -- as     
     hatch_egg_month tinyint,               -- Eggs hatch in March. [1-12]
     stamp       datetime2 not null,
-    editor      uniqueidentifier,
+    editor      varchar(128),              -- TFishEditor stores the editor display name; matches live schema
     locked      bit,
     link        nvarchar(255)
 )

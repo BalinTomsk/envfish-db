@@ -1155,6 +1155,73 @@ BEGIN CATCH
 END CATCH
 GO
 ---------------------------------------------------------------------------------------------------------------------------------------------
+-- Caller: FishFind.Web.Features.Species.NativeFishHabitatCommands.
+-- Ports TFishEditor.SaveFishEditData / SaveFishEditFishRules / ButtonSubmit_Click.
+-- The caller owns the transaction. Legacy best-effort phases and interval error rows
+-- are retained: one failed interval does not skip the following interval saves.
+IF OBJECT_ID(N'dbo.sp_fish_habitat_save',N'P') IS NOT NULL
+    DROP PROCEDURE dbo.sp_fish_habitat_save
+GO
+CREATE PROCEDURE dbo.sp_fish_habitat_save @fish uniqueidentifier,@editor uniqueidentifier,@body nvarchar(max)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @name nvarchar(max),@latin nvarchar(max),@alt nvarchar(max),@distribution nvarchar(max);
+    SELECT @name=name,@latin=latin,@alt=altName,@distribution=distribution FROM OPENJSON(@body)
+        WITH(name nvarchar(max),latin nvarchar(max),altName nvarchar(max),distribution nvarchar(max));
+    -- Raw empty input is filtered by the caller; whitespace is trimmed to an empty
+    -- string by TValue and still follows the original save path.
+    IF @name IS NULL RETURN;
+    DECLARE @parent uniqueidentifier=(SELECT id FROM dbo.fish_Rule WHERE fish_id=@fish AND periodStart=-1 AND periodEnd=-1);
+    BEGIN TRY
+        UPDATE dbo.fish SET fish_name=@name,alt_name=@alt,
+            fish_latin=@latin,stamp=GETUTCDATE(),
+            water_type=ISNULL(TRY_CONVERT(int,JSON_VALUE(@body,'$.waterType')),0),
+            fish_Type=ISNULL(TRY_CONVERT(int,JSON_VALUE(@body,'$.fishType')),0),
+            fish_ability=ISNULL(TRY_CONVERT(int,JSON_VALUE(@body,'$.ability')),0),
+            fish_home_range=TRY_CONVERT(int,JSON_VALUE(@body,'$.homeRange')),
+            fish_distribution_area=@distribution
+        WHERE fish_id=@fish;
+    END TRY
+    BEGIN CATCH
+        SELECT ERROR_NUMBER() ErrorNumber,ERROR_SEVERITY() ErrorSeverity,ERROR_STATE() ErrorState,
+            ERROR_PROCEDURE() ErrorProcedure,ERROR_LINE() ErrorLine,ERROR_MESSAGE() ErrorMessage;
+    END CATCH;
+    BEGIN TRY
+        DECLARE @userName varchar(128)='system';
+        IF @editor IS NOT NULL AND @editor<>'00000000-0000-0000-0000-000000000000'
+            SET @userName=(SELECT TOP 1 userName FROM dbo.Users WHERE id=@editor);
+        UPDATE dbo.fish_Rule SET habitat=ISNULL(TRY_CONVERT(int,JSON_VALUE(@body,'$.habitat')),0),
+            feedsOver=ISNULL(TRY_CONVERT(int,JSON_VALUE(@body,'$.feedsOver')),0),
+            react_color=ISNULL(TRY_CONVERT(int,JSON_VALUE(@body,'$.reactColor')),0),
+            locked=CASE WHEN JSON_VALUE(@body,'$.locked')='true' THEN 1 ELSE 0 END,
+            editor=@userName,stamp=GETUTCDATE()
+        -- Legacy repeats periodStart=-1; do not silently narrow this to periodEnd=-1.
+        WHERE fish_id=@fish AND periodStart=-1;
+    END TRY
+    BEGIN CATCH
+        SELECT ERROR_NUMBER() ErrorNumber,ERROR_SEVERITY() ErrorSeverity,ERROR_STATE() ErrorState,
+            ERROR_PROCEDURE() ErrorProcedure,ERROR_LINE() ErrorLine,ERROR_MESSAGE() ErrorMessage;
+    END CATCH;
+    IF @parent IS NOT NULL
+    BEGIN
+        DECLARE @type int,@min float,@low float,@avg float,@high float,@max float;
+        DECLARE intervals CURSOR LOCAL FAST_FORWARD FOR
+            SELECT type,min,low,avg,high,max FROM OPENJSON(@body,'$.intervals')
+            WITH(type int,min float,low float,avg float,high float,max float)
+            WHERE type IN(3,9,17,25,33,41,49,57,65,73);
+        OPEN intervals;
+        FETCH NEXT FROM intervals INTO @type,@min,@low,@avg,@high,@max;
+        WHILE @@FETCH_STATUS=0
+        BEGIN
+            EXEC dbo.sp_update_interval @parent,@type,@min,@max,@low,@avg,@high;
+            FETCH NEXT FROM intervals INTO @type,@min,@low,@avg,@high,@max;
+        END
+        CLOSE intervals;
+        DEALLOCATE intervals;
+    END
+END
+GO
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'sp_update_fish' AND xtype = 'P')
     DROP PROCEDURE dbo.sp_update_fish
 GO

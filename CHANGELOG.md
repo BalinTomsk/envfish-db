@@ -2,6 +2,13 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-01: Added the native habitat editor save contract, reusing sp_update_interval and
+  preserving TFishEditor field/rule scope, display-name audit and best-effort save phases.
+  Reconciled the schema source's fish_Rule.editor type to the read-only verified deployed
+  varchar(128); no live ALTER. Nine regressions fail first and pass afterward. Fresh-schema
+  suite: 722 PASS, the same 15 baseline failures. See mssql/FISH_HABITAT_EDITOR_CONTRACTS.md.
+  No production deployment or data changes.
+
 - 2026-11-30: Added local-only native tributary editor add/delete contracts, reusing
   sp_add_tributary without changing its reciprocal rules. Savepoint rollback covers forward rows
   and trigger effects; delete retains the legacy visibility/side guard. Eight regressions fail
