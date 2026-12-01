@@ -1192,6 +1192,10 @@ CREATE INDEX IDX_Tributaries_DEF ON Tributaries(side, lat, lon) INCLUDE (main_la
 GO
 CREATE NONCLUSTERED INDEX IDX_Tributaries_XY ON dbo.Tributaries (lat, lon) INCLUDE (Lake_id, main_lake_id);
 GO
+
+CREATE NONCLUSTERED INDEX IDX_Tributaries_Edit ON [Tributaries] ([Country],[State]) INCLUDE ([Main_Lake_id],[Lake_id])
+GO
+
 CREATE INDEX IDX_Tributaries_ML ON Tributaries(side) INCLUDE (main_lake_id, lake_id, lat, lon, country, state, county, city, location, district, zone, municipality, region);
 GO
 -- water bodies by the state/country of their source or mouth: dbo.fn_river_search_json's region-only lookup

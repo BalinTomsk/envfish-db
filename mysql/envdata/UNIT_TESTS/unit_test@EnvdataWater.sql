@@ -1,5 +1,5 @@
 -- MySQL envdata unit tests: station mirror, water readings, station_current, HTTP 503 back-off, job_run.
--- STRUCTURE (envfish-db/AGENTS.md "Structure MySQL unit tests"): one PROCEDURE per test, own EXIT HANDLER, own
+-- STRUCTURE (envfish-db/CLAUDE.md "Structure MySQL unit tests"): one PROCEDURE per test, own EXIT HANDLER, own
 -- transaction, ROLLBACK at the end; one output line per test, under 80 characters.
 SET NAMES utf8mb4;
 

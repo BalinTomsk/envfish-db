@@ -688,4 +688,45 @@ BEGIN
     SELECT v_exists AS found;
 END //
 
+-- sp_MergeLakes(merged lake, survivor): the news half of MSSQL dbo.sp_MergeLakes -- same name, same arguments in the
+-- same order. After `exec dbo.sp_MergeLakes @fromLake, @toLake` in SQL Server, run
+-- `CALL sp_MergeLakes('<fromLake>', '<toLake>')` here: every article on the merged water body moves to the survivor.
+-- Not an edit: news_stamp, stamp and edit_stamp stay (edit_stamp orders the admin list). Row by row by primary key
+-- (the BEFORE UPDATE trigger reads news_photo0 per row; see "news_photo0 ... dangerous at scale"). GUIDs compare
+-- case-insensitively (utf8mb4_unicode_ci). A NULL id or the same id twice is SQLSTATE 45000; a re-run moves nothing.
+-- Result: one row, moved = articles moved.
+-- Called by: hand (Winhost control panel) right after a lake merge in SQL Server (envfish-db docs/water-bodies.md).
+DROP PROCEDURE IF EXISTS sp_MergeLakes //
+CREATE PROCEDURE sp_MergeLakes(
+    IN p_from_lake CHAR(36) CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci,
+    IN p_to_lake   CHAR(36) CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci
+)
+BEGIN
+    DECLARE v_done  INT DEFAULT 0;
+    DECLARE v_id    CHAR(36) CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_moved INT DEFAULT 0;
+    DECLARE c_news CURSOR FOR SELECT news_id FROM news WHERE lake_id = p_from_lake;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = 1;
+
+    IF p_from_lake IS NULL OR p_to_lake IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'sp_MergeLakes: both water-body ids are required';
+    END IF;
+    IF p_from_lake = p_to_lake THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'sp_MergeLakes: a water body cannot be merged into itself';
+    END IF;
+
+    OPEN c_news;
+    move_loop: LOOP
+        FETCH c_news INTO v_id;
+        IF v_done = 1 THEN
+            LEAVE move_loop;
+        END IF;
+        UPDATE news SET lake_id = LOWER(p_to_lake) WHERE news_id = v_id;
+        SET v_moved = v_moved + ROW_COUNT();
+    END LOOP;
+    CLOSE c_news;
+
+    SELECT v_moved AS moved;
+END //
+
 DELIMITER ;
