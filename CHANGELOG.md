@@ -6,6 +6,12 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   Lake_id)` for the lake editor (`mssql/script01_createTable.sql`). Fresh build from the sources is clean and has the
   index; the unit test suite was not run. Not applied to CTRL or production.
 
+- 2026-11-30: **envdata weather history kept 30 days, not 15** (rule: every station has a month of weather history).
+  `sp_clean_old_weather_data(NULL)` now deletes `weather_day` / `station_pressure_day` older than 30 days, and the
+  all-stations `sp_fill_pressure_state` run deletes pressure history older than 30 days (it also cut at 15). Tests:
+  `unit_test@EnvdataRetention.sql` TEST 3 (30-day boundary) and `unit_test@EnvdataPressure.sql` TEST 12 (new), both
+  failing first; envdata suite 70 PASS. Days already deleted on the droplet do not come back; they need a backfill.
+
 - 2026-11-30: Added local-only native tributary editor add/delete contracts, reusing
   sp_add_tributary without changing its reciprocal rules. Savepoint rollback covers forward rows
   and trigger effects; delete retains the legacy visibility/side guard. Eight regressions fail
@@ -66,6 +72,12 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   State NULL / LA / MN / KY / VA -> TN. Finishing fills: city, municipality / county, mouth road, 3DEP heights (+ the
   new rows' points in neighbour states). **Applied to CTRL envionx 2026-11-28/30** (+ 10,560 map shapes, CTRL-only).
   **Applied to production 2026-11-30** (no shapes; counts identical to CTRL); one-off scripts deleted. CLOSED.
+
+- 2026-11-26: **Montana water bodies** (data only, no object change; `us_import/montana.md`). USGS NHD + GNIS: 13,391
+  new rows (3,209 lakes, 10,182 rivers / channels), 121 filled, 13,500 shapes (CTRL only), 260 falls + 150 dams; MT FWP
+  stocking + Fish Distribution + GBIF: 20,613 fish pairs; `state_id` = MT FWP water LLID on 11,385 rows; rivers through
+  lakes (678 side-2 rows), 445 river sources = their water body, 81 State fixes, 1,353 GNIS places in `dbo.City`, city /
+  county / municipality / road / 3DEP height fills, 8 lake heights fixed. CTRL envionx + production applied (verified from prod_mt.log).
 
 - 2026-11-26: **Step 8 of the env_service plan: the legacy water/weather objects are gone from the schema sources**
   (nothing reads or writes them since step 7 on 2026-11-25: the portals and docapi read env_service, the collectors

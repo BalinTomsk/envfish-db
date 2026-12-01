@@ -74,7 +74,7 @@ BEGIN
 END //
 
 -- ----------------------------------------------------------------
--- TEST 3: weather clean deletes days older than 15 back; recent days and the forecast stay
+-- TEST 3: weather clean keeps 30 days back (a station needs a month of history); older days go, forecast stays
 -- ----------------------------------------------------------------
 DROP PROCEDURE IF EXISTS test_03 //
 CREATE PROCEDURE test_03()
@@ -85,14 +85,15 @@ BEGIN
     START TRANSACTION;
     CALL t_station();
     INSERT INTO weather_day (station_id, dt, provider_type, stamp) VALUES
-        (90001, UTC_DATE() - INTERVAL 16 DAY, 2, UTC_TIMESTAMP()), (90001, UTC_DATE() - INTERVAL 15 DAY, 2, UTC_TIMESTAMP()),
-        (90001, UTC_DATE() + INTERVAL 15 DAY, 2, UTC_TIMESTAMP());
+        (90001, UTC_DATE() - INTERVAL 31 DAY, 2, UTC_TIMESTAMP()), (90001, UTC_DATE() - INTERVAL 30 DAY, 2, UTC_TIMESTAMP()),
+        (90001, UTC_DATE() - INTERVAL 16 DAY, 2, UTC_TIMESTAMP()), (90001, UTC_DATE() + INTERVAL 15 DAY, 2, UTC_TIMESTAMP());
     INSERT INTO station_pressure_day (station_id, dt, stamp) VALUES
-        (90001, UTC_DATE() - INTERVAL 16 DAY, UTC_TIMESTAMP()), (90001, UTC_DATE(), UTC_TIMESTAMP());
+        (90001, UTC_DATE() - INTERVAL 31 DAY, UTC_TIMESTAMP()), (90001, UTC_DATE() - INTERVAL 16 DAY, UTC_TIMESTAMP()),
+        (90001, UTC_DATE(), UTC_TIMESTAMP());
     CALL sp_clean_old_weather_data(NULL);
     SELECT COUNT(*) INTO v_w FROM weather_day WHERE station_id = 90001;
     SELECT COUNT(*) INTO v_p FROM station_pressure_day WHERE station_id = 90001;
-    SELECT IF(v_w = 2 AND v_p = 1, 'TEST 3 PASS: weather older than 15 days deleted, forecast kept',
+    SELECT IF(v_w = 3 AND v_p = 2, 'TEST 3 PASS: weather kept 30 days back, older deleted, forecast kept',
                                    'TEST 3 FAIL: weather retention wrong') AS message;
     ROLLBACK;
 END //
