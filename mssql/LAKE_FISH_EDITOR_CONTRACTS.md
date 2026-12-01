@@ -1,0 +1,11 @@
+# Native water-body fish-assignment editor contracts
+
+2026-12-01. Caller: FishFind.Web NativeLakeFishEditorCommands (EditLakeFish.aspx replacement).
+
+The reusable updatable dbo.vw_lake_fish_assignment projection supports the editor's original newest-evidence lookup/replacement, insert, global source history and owned deletion. Native reads/suggestion scope/visible-row checks reuse fn_lake_fish, fn_EditLakeHelpList and SearchFishList. Suggest writes reuse spAddFish unchanged. The existing docapi sp_lake_fish_upsert_batch is intentionally untouched: it conservatively skips sourced rows and is not the full-form replacement behavior.
+
+The source lake_fish.sid declaration was nullable/non-identity. Read-only production and localhost metadata both confirm IDENTITY(1,1) NOT NULL; source was reconciled to that existing deployed shape. No live ALTER was applied or needed. The primary key remains (lake_id,fish_id,probability) and the globally unique lake_fish_id remains unchanged. Existing status test fixtures now use generated SIDs rather than artificial constants, without changing their assertions.
+
+Six new real-table tests each use a rolled-back transaction. The fresh-schema SID assertion and missing-view tests failed before the fix, then all passed on the generated schema. Full localhost harness: 740 PASS, the same 15 baseline failures after temp-name/timing normalization. No SMTP credentials were copied; the isolated notifier sent no mail. Core: 624 checks pass, including parser, native HTTP and actual rolled-back workflows. The original unchanged legacy harness passes all 16 checks against a freshly compiled current Web Forms source and localhost only.
+
+Production spAddFish, identity metadata and the guest home redirect were inspected read-only. No production data/schema changes. Activation requires separate explicit permission to install only the new view, then enable LakeFishEditor:NativeContracts and its intended ConnectionStrings:LakeFishEditor in Core. Do not apply the full fresh-build table script to a live database. Commands, editor reads and Fishing Save JSON use that selected connection. No preview flag was enabled. Administrator browser comparison remains pending; no production-backed editor save/delete was exercised.

@@ -2,6 +2,10 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+## 2026-12-01 — staged native fish-assignment editor
+
+Added reusable vw_lake_fish_assignment for the full editor's replacement/history/owned-delete behavior, reusing unchanged spAddFish for suggestions. Reconciled source lake_fish.sid to verified deployed IDENTITY(1,1) NOT NULL; no live ALTER. Six failing-first regressions pass; fresh suite has 740 PASS and the same 15 baseline failures. Core has 624 passing checks plus 16 original-handler localhost checks. Production is unchanged. See mssql/LAKE_FISH_EDITOR_CONTRACTS.md.
+
 ## 2026-12-01 — staged native water-body photo editor
 
 Added reusable vw_lake_image for native photo listing/count/owner-checked reads and deletion. Uploads reuse sp_add_lake_image unchanged. Four failing-first transaction tests pass; fresh suite has 734 PASS and the same 15 baseline failures. Core image fixtures match compiled legacy byte-for-byte. Local install only; no production deployment. See mssql/LAKE_PHOTO_EDITOR_CONTRACTS.md.

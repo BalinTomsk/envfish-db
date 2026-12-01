@@ -84,8 +84,8 @@ INSERT INTO dbo.fish_family (Family_id, Family_name, fid, created) VALUES (@Fami
 INSERT INTO dbo.fish (fish_id, fish_name, fish_latin, family_Id, created, stamp)
 VALUES (@Fish2, N'Pike-lfs2', N'Esox ut-lfs2', @Family2, SYSUTCDATETIME(), SYSUTCDATETIME());
 INSERT INTO dbo.fish_zoo (fish_id) VALUES (@Fish2);
-INSERT INTO dbo.lake_fish (lake_Id, fish_Id, created, link, status, sid, lake_fish_id)
-VALUES (@Lake2, @Fish2, SYSUTCDATETIME(), N'http://ut/lfs2', 2, 900202, NEWID());
+INSERT INTO dbo.lake_fish (lake_Id, fish_Id, created, link, status, lake_fish_id)
+VALUES (@Lake2, @Fish2, SYSUTCDATETIME(), N'http://ut/lfs2', 2, NEWID());
 
 -- 2. execute unit test
 DECLARE @Doc2 xml = dbo.fn_lake_fish(@Lake2);
@@ -125,8 +125,8 @@ INSERT INTO dbo.fish_family (Family_id, Family_name, fid, created) VALUES (@Fami
 INSERT INTO dbo.fish (fish_id, fish_name, fish_latin, family_Id, created, stamp)
 VALUES (@Fish3, N'Bass-lfs3', N'Micropterus ut-lfs3', @Family3, SYSUTCDATETIME(), SYSUTCDATETIME());
 INSERT INTO dbo.fish_zoo (fish_id) VALUES (@Fish3);
-INSERT INTO dbo.lake_fish (lake_Id, fish_Id, created, link, status, sid, lake_fish_id)
-VALUES (@Lake3, @Fish3, SYSUTCDATETIME(), N'http://ut/lfs3', 1, 900203, NEWID());
+INSERT INTO dbo.lake_fish (lake_Id, fish_Id, created, link, status, lake_fish_id)
+VALUES (@Lake3, @Fish3, SYSUTCDATETIME(), N'http://ut/lfs3', 1, NEWID());
 
 -- 2. execute unit test
 SELECT @EditStatus = status FROM dbo.fn_EditLakeFish(@Lake3) WHERE fish_id = @Fish3;
@@ -204,8 +204,8 @@ INSERT INTO dbo.fish_family (Family_id, Family_name, fid, created) VALUES (@Fami
 INSERT INTO dbo.fish (fish_id, fish_name, fish_latin, family_Id, created, stamp)
 VALUES (@Fish5, N'Sturgeon-lfs5', N'Acipenser ut-lfs5', @Family5, SYSUTCDATETIME(), SYSUTCDATETIME());
 INSERT INTO dbo.fish_zoo (fish_id) VALUES (@Fish5);
-INSERT INTO dbo.lake_fish (lake_Id, fish_Id, created, link, status, sid, lake_fish_id)
-VALUES (@Lake5, @Fish5, SYSUTCDATETIME(), N'http://ut/lfs5', 8, 900205, NEWID());
+INSERT INTO dbo.lake_fish (lake_Id, fish_Id, created, link, status, lake_fish_id)
+VALUES (@Lake5, @Fish5, SYSUTCDATETIME(), N'http://ut/lfs5', 8, NEWID());
 
 -- 2. execute unit test
 DECLARE @Doc5 xml = dbo.fn_lake_fish(@Lake5);
@@ -245,8 +245,8 @@ INSERT INTO dbo.fish_family (Family_id, Family_name, fid, created) VALUES (@Fami
 INSERT INTO dbo.fish (fish_id, fish_name, fish_latin, family_Id, created, stamp)
 VALUES (@Fish6, N'Goby-lfs6', N'Neogobius ut-lfs6', @Family6, SYSUTCDATETIME(), SYSUTCDATETIME());
 INSERT INTO dbo.fish_zoo (fish_id) VALUES (@Fish6);
-INSERT INTO dbo.lake_fish (lake_Id, fish_Id, created, link, status, sid, lake_fish_id)
-VALUES (@Lake6, @Fish6, SYSUTCDATETIME(), N'http://ut/lfs6', 16, 900206, NEWID());
+INSERT INTO dbo.lake_fish (lake_Id, fish_Id, created, link, status, lake_fish_id)
+VALUES (@Lake6, @Fish6, SYSUTCDATETIME(), N'http://ut/lfs6', 16, NEWID());
 
 -- 2. execute unit test
 SELECT @EditStatus6 = status FROM dbo.fn_EditLakeFish(@Lake6) WHERE fish_id = @Fish6;
