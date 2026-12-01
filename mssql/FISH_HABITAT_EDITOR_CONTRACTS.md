@@ -37,7 +37,7 @@ not a table migration.
 ## Verification
 
 Nine real-table, rollback-only SQL assertions fail first and pass afterward. Fresh-schema harness:
-722 PASS, the same 15 baseline failures. The isolated harness notifier has no SMTP sender and
+722 PASS, the same 15 baseline failures. After integrating main 6103019, its unchanged fresh-build baseline has 713 PASS / 15 FAIL; this branch has 722 PASS / the identical 15 FAIL. The isolated harness notifier has no SMTP sender and
 sends no email. Core checks cover parsing, actual localhost saves and rollback, HTTP form loading,
 antiforgery and command delegation; current counts are recorded in the frontend species.md handoff.
 
