@@ -399,3 +399,16 @@ GO
  IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'vwWeatherForecast' AND type = 'V')
     DROP VIEW dbo.vwWeatherForecast ;
 GO
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT 1 FROM sys.views WHERE name='vw_lake_image' AND schema_id=SCHEMA_ID('dbo'))
+    DROP VIEW dbo.vw_lake_image
+GO
+-- Callers: FishFind.Web LakePhotoEditorRepository (count/list/photo/owned delete).
+-- Updatable projection: preserve global hash dedup in the existing sp_add_lake_image.
+CREATE VIEW dbo.vw_lake_image AS
+SELECT lake_image_id,lake_image_ownerid,lake_image_pic,lake_image_source,lake_image_author,
+    lake_image_link,lake_image_label,lake_image_location,lake_image_lat,lake_image_lon,
+    lake_image_type,lake_image_map,lake_image_tag,lake_image_hash,lake_image_stamp
+FROM dbo.lake_image;
+GO
