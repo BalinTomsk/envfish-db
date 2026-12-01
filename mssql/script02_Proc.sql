@@ -5269,3 +5269,98 @@ BEGIN
     RETURN 0;
 END
 GO
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT 1 FROM sys.procedures WHERE name='sp_lake_description_save' AND schema_id=SCHEMA_ID('dbo'))
+    DROP PROCEDURE dbo.sp_lake_description_save
+GO
+-- Caller: FishFind.Web.Features.Water.NativeLakeDescriptionCommands.SaveAsync.
+-- Ports LakeEditor.SaveLakeGeneral/RunCoreCommand. Caller owns the Serializable transaction:
+-- failed blocks roll back; a secondary-id collision reports a warning but keeps other edits.
+CREATE PROCEDURE dbo.sp_lake_description_save
+    @lake uniqueidentifier, @body nvarchar(max), @ok bit OUTPUT, @message nvarchar(255) OUTPUT,
+    @stamp datetime2=NULL
+AS
+SET NOCOUNT ON;
+SET @stamp=ISNULL(@stamp,GETDATE());
+SET @ok=0;
+SET @message=N'Failed to save Block1 ';
+BEGIN TRY
+    UPDATE l SET lake_name=j.LakeName,Alt_Name=j.AltName,native=j.Native,french_name=j.French,
+        former_name=j.FormerName,spanish_name=j.SpanishName,original_name=j.OriginalName,
+        source=j.Source,mouth=j.Mouth,link=j.Link,locType=j.Type,stamp=@stamp
+    FROM dbo.lake l CROSS APPLY OPENJSON(@body) WITH (
+        LakeName nvarchar(max),AltName nvarchar(max),Native nvarchar(max),French nvarchar(max),
+        FormerName nvarchar(max),SpanishName nvarchar(max),OriginalName nvarchar(max),
+        Source uniqueidentifier,Mouth uniqueidentifier,Link nvarchar(max),Type int) j
+    WHERE l.lake_id=@lake;
+    IF @@ROWCOUNT<>1 RETURN;
+END TRY
+BEGIN CATCH
+    RETURN;
+END CATCH;
+
+SET @message=N'Failed to save Block1a ';
+DECLARE @mlis nvarchar(max)=(SELECT MLI FROM OPENJSON(@body) WITH(MLI nvarchar(max))),@mli nvarchar(max),@comma int;
+-- Trim the entire input once, like TextBox.Text.Trim().Split(','); do not trim each item.
+SET @mlis=LTRIM(RTRIM(ISNULL(@mlis,N'')))+N',';
+WHILE LEN(@mlis)>0
+BEGIN
+    SET @comma=CHARINDEX(N',',@mlis);
+    IF @comma=0 BREAK;
+    SET @mli=LEFT(@mlis,@comma-1);
+    SET @mlis=SUBSTRING(@mlis,@comma+1,LEN(@mlis));
+    IF DATALENGTH(@mli)>0
+    BEGIN
+        BEGIN TRY
+            UPDATE dbo.WaterStation SET lakeId=@lake WHERE MLI=@mli;
+            IF @@ROWCOUNT<>1 RETURN;
+        END TRY
+        BEGIN CATCH
+            RETURN;
+        END CATCH;
+    END;
+END;
+
+SET @message=N'Failed to save Block2 ';
+BEGIN TRY
+    UPDATE l SET length=j.Length,depth=j.Depth,width=j.Width,volume=j.Volume,surface=j.Surface,
+        shoreline=j.Shoreline,lake_road_access=j.access,isolated=j.Isolated,
+        is_fishing_prohibited=j.Prohibited,reviewed=j.Reviewed,
+        noFish=CASE WHEN EXISTS(SELECT 1 FROM dbo.lake_fish f WHERE f.lake_id=@lake) THEN 0 ELSE j.NoFish END
+    FROM dbo.lake l CROSS APPLY OPENJSON(@body) WITH (
+        Length int,Depth int,Width int,Volume int,Surface int,Shoreline int,access nvarchar(max),
+        Isolated bit,Prohibited bit,Reviewed bit,NoFish bit) j WHERE l.lake_id=@lake;
+    IF @@ROWCOUNT<>1 RETURN;
+END TRY
+BEGIN CATCH
+    RETURN;
+END CATCH;
+
+SET @message=N'Failed to save the description.';
+BEGIN TRY
+    UPDATE l SET CGNDB=j.CGNDB,CGNDM=j.CGNDM,state_id=j.StateId,basin=j.Basin,
+        drainage=j.Drainage,discharge=j.Discharge,watershield=j.Watershield,descript=j.Description,stamp=@stamp
+    FROM dbo.lake l CROSS APPLY OPENJSON(@body) WITH (
+        CGNDB nvarchar(max),CGNDM nvarchar(max),StateId nvarchar(max),Basin nvarchar(max),
+        Drainage nvarchar(max),Discharge nvarchar(max),Watershield nvarchar(max),Description nvarchar(max)) j
+    WHERE l.lake_id=@lake;
+    IF @@ROWCOUNT<>1 RETURN;
+END TRY
+BEGIN CATCH
+    RETURN;
+END CATCH;
+
+SET @message=NULL;
+BEGIN TRY
+    UPDATE dbo.lake SET secondary_id=(SELECT SecondaryGuid FROM OPENJSON(@body) WITH(SecondaryGuid uniqueidentifier))
+    WHERE lake_id=@lake;
+    IF @@ROWCOUNT<>1 SET @message=N'Sec. GUID was not saved: it is already used by another water body.';
+END TRY
+BEGIN CATCH
+    SET @message=N'Sec. GUID was not saved: it is already used by another water body.';
+END CATCH;
+-- Keep the existing source/mouth finalization, including its error-row convention.
+EXEC dbo.sp_save_lake @lake_id=@lake;
+SET @ok=1;
+GO

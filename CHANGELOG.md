@@ -2,6 +2,10 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+## 2026-12-01 — staged native water-body description save
+
+Added sp_lake_description_save for Core NativeLakeDescriptionCommands, preserving legacy ordered blocks, station assignments, live NoFish guard, secondary-ID warning and existing finalization. Eight failing-first rollback-only regressions pass; fresh suite has 730 PASS and the same 15 baseline failures. Local install/testing only; production is unchanged. See mssql/LAKE_DESCRIPTION_EDITOR_CONTRACTS.md.
+
 - 2026-12-01: Added the native habitat editor save contract, reusing sp_update_interval and
   preserving TFishEditor field/rule scope, display-name audit and best-effort save phases.
   Reconciled the schema source's fish_Rule.editor type to the read-only verified deployed
