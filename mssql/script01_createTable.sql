@@ -1443,7 +1443,7 @@ CREATE TABLE lake_fish
            --   64 - pushed from other source of the different type
     probability_source_type tinyint NOT NULL DEFAULT ((0)),
     spawn        int,
-    sid          int,
+    sid          int NOT NULL IDENTITY(1,1), -- legacy row ID; matches verified production/local schema
     tributaries  int,
     forbidden    int,
     Distribution char(1) NULL,

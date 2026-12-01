@@ -412,3 +412,14 @@ SELECT lake_image_id,lake_image_ownerid,lake_image_pic,lake_image_source,lake_im
     lake_image_type,lake_image_map,lake_image_tag,lake_image_hash,lake_image_stamp
 FROM dbo.lake_image;
 GO
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT 1 FROM sys.views WHERE name='vw_lake_fish_assignment' AND schema_id=SCHEMA_ID('dbo'))
+    DROP VIEW dbo.vw_lake_fish_assignment
+GO
+-- Caller: FishFind.Web NativeLakeFishEditorCommands; full editor replacement/history/owned deletion.
+-- Existing conservative docapi sp_lake_fish_upsert_batch keeps its separate patch semantics.
+CREATE VIEW dbo.vw_lake_fish_assignment AS
+SELECT lake_id,fish_id,created,link,probability,probability_source_type,last_catch,status,method,sid,lake_fish_id
+FROM dbo.lake_fish;
+GO
