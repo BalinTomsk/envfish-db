@@ -270,6 +270,29 @@ BEGIN
     ROLLBACK;
 END //
 
+-- ----------------------------------------------------------------
+-- TEST 12: an all-stations run keeps 30 days of pressure history and deletes what is older
+-- ----------------------------------------------------------------
+DROP PROCEDURE IF EXISTS test_12 //
+CREATE PROCEDURE test_12()
+BEGIN
+    DECLARE v_n INT;
+    DECLARE v_kept INT;
+    DECLARE v_gone INT;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 12 FAIL: unexpected SQL error' AS message; END;
+    START TRANSACTION;
+    CALL t_p_station(90001, 'P12', 45);
+    INSERT INTO station_pressure_day (station_id, dt, pressure_mm, state, stamp) VALUES
+        (90001, '2026-11-08', 760, 'STABLE', UTC_TIMESTAMP() - INTERVAL 1 DAY),
+        (90001, '2026-10-24', 760, 'STABLE', UTC_TIMESTAMP() - INTERVAL 1 DAY);
+    CALL sp_fill_pressure_state('2026-11-24 12:00:00', NULL, 0, 7, v_n);
+    SELECT COUNT(*) INTO v_kept FROM station_pressure_day WHERE station_id = 90001 AND dt = '2026-11-08';
+    SELECT COUNT(*) INTO v_gone FROM station_pressure_day WHERE station_id = 90001 AND dt = '2026-10-24';
+    SELECT IF(v_kept = 1 AND v_gone = 0, 'TEST 12 PASS: all-stations run keeps 30 days of history',
+                                         'TEST 12 FAIL: pressure history retention wrong') AS message;
+    ROLLBACK;
+END //
+
 DELIMITER ;
 
 CALL test_01();
@@ -283,6 +306,7 @@ CALL test_08();
 CALL test_09();
 CALL test_10();
 CALL test_11();
+CALL test_12();
 
 DROP PROCEDURE IF EXISTS test_01;
 DROP PROCEDURE IF EXISTS test_02;
@@ -295,6 +319,7 @@ DROP PROCEDURE IF EXISTS test_08;
 DROP PROCEDURE IF EXISTS test_09;
 DROP PROCEDURE IF EXISTS test_10;
 DROP PROCEDURE IF EXISTS test_11;
+DROP PROCEDURE IF EXISTS test_12;
 DROP PROCEDURE IF EXISTS t_p_station;
 DROP PROCEDURE IF EXISTS t_p_seed;
 DROP PROCEDURE IF EXISTS t_p_seed_hpa;

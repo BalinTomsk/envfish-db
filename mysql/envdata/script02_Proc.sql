@@ -809,7 +809,8 @@ END //
 -- (15 hPa), linear between; 1.0 without a front. season = 0.4 under ice (no day above 0 degC in the 5 days to dt,
 -- at least 3 known), 0.6 in summer (June-August; December-February south of the equator), else 1.0;
 -- weight = strength x season. Arithmetic is exact DECIMAL, so a 4.5 mm threshold is never missed by a float.
--- The window's rows are replaced (forecast pressure changes between runs); rows older than 15 days are deleted.
+-- The window's rows are replaced (forecast pressure changes between runs); rows older than 30 days are deleted
+-- (every station keeps a month of history, the same as sp_clean_old_weather_data).
 --   p_mli            one station only (tests, debugging); skips the age check and the retention delete
 --   p_max_age_hours  skip when any row's stamp is younger than this (NULL = 6, 0 = always run)
 --   p_days_ahead     NULL = 15
@@ -988,7 +989,7 @@ proc: BEGIN
          WHERE spd.dt BETWEEN v_from AND v_to AND (p_mli IS NULL OR spd.station_id = v_sid) AND t.station_id IS NULL;
 
         IF p_mli IS NULL THEN
-            DELETE FROM station_pressure_day WHERE dt < DATE(v_at) - INTERVAL 15 DAY;
+            DELETE FROM station_pressure_day WHERE dt < DATE(v_at) - INTERVAL 30 DAY;
         END IF;
 
         SET p_count = (SELECT COUNT(*) FROM tmp_pressure);
@@ -1079,12 +1080,13 @@ BEGIN
 END //
 
 -- Weather retention (port of sp_clean_old_weather_data): weather_day and station_pressure_day older than
--- p_days_back days (NULL = 15). The forecast ahead is never touched. Called by: weather (C#)
+-- p_days_back days (NULL = 30: every station keeps a month of history). The forecast ahead is never touched.
+-- Called by: weather (C#)
 -- Data/WeatherDataRepository.CleanOldWeatherDataAsync (nightly).
 DROP PROCEDURE IF EXISTS sp_clean_old_weather_data //
 CREATE PROCEDURE sp_clean_old_weather_data(IN p_days_back INT)
 BEGIN
-    DECLARE v_cut DATE DEFAULT UTC_DATE() - INTERVAL COALESCE(p_days_back, 15) DAY;
+    DECLARE v_cut DATE DEFAULT UTC_DATE() - INTERVAL COALESCE(p_days_back, 30) DAY;
 
     REPEAT
         DELETE FROM weather_day WHERE dt < v_cut LIMIT 10000;
