@@ -423,3 +423,13 @@ CREATE VIEW dbo.vw_lake_fish_assignment AS
 SELECT lake_id,fish_id,created,link,probability,probability_source_type,last_catch,status,method,sid,lake_fish_id
 FROM dbo.lake_fish;
 GO
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT 1 FROM sys.views WHERE name='vw_lake_identity' AND schema_id=SCHEMA_ID('dbo'))
+    DROP VIEW dbo.vw_lake_identity
+GO
+-- Caller: FishFind.Web WatershedEditorRepository; original New Item and Last Lake actions.
+-- Keep the base lake stamp: vw_lake includes endpoint edits and requires both endpoint rows.
+CREATE VIEW dbo.vw_lake_identity AS
+SELECT lake_id,lake_name,locType,stamp FROM dbo.lake;
+GO
