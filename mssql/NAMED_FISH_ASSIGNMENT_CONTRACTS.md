@@ -1,0 +1,11 @@
+# Named fish assignment endpoint contract
+
+Caller: FishFind.Web FishAssignmentEndpointCommands, the native Resources/wbAddFish.aspx port. Source definition: script02_Proc.sql; tests: UNIT_TESTS/unit_test@NamedFishAssignment.sql.
+
+sp_lake_fish_assign_name encapsulates the original Resolve/AddFish SQL pair. It uses TOP 1 SearchFishList ordered by irank, joins fish for SID, counts every lake_fish evidence row regardless of probability and calls unchanged spAddFish with trust 0, status 0 and method wbAddFish only when no assignment exists. It returns the original SQL GUID text, resolved name and notfound/exists/added status. Caller trims provenance and binds original parameter sizes. spAddFish retains global link-history fallback and its caught-error result semantics. There is no new whole-request transaction; earlier names are not undone if a later operation throws.
+
+NoFish uses existing sp_lake_description_update, verified present with its guard in production through read-only metadata. The native application never copies legacy SetNoFish's isFish=0 write: only triggers own that cache. The existing contract ignores noFish=true on bodies with assigned species. The endpoint still echoes the requested noFish value, like legacy. This constrained case is not exact parity with the old unsafe table write and remains explicitly recorded as unfinished parity.
+
+Three failing-first tests passed after the new procedure was installed only on localhost/envionx. All fixtures are inside per-test named rolled-back transactions. Full fresh-schema harness: 745 PASS, the same 15 baseline failures. Core tests also use real localhost rollback fixtures for add/existing/unknown, selected connection, evidence flags and cleanup. The isolated harness contains no SMTP credentials.
+
+No production schema or data was changed. Activation requires separately approved installation of this one procedure followed by FishAssignmentEndpoint:NativeContracts=true; optional ConnectionStrings:FishAssignmentEndpoint selects the connection for all native endpoint reads and writes. Default Core behavior retains legacy writes. Admin allowlist/verified identity and antiforgery are enforced in Core; types do not grant rights. Dry runs remain read-only. No API/provider configuration was changed.

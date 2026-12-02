@@ -5364,3 +5364,31 @@ END CATCH;
 EXEC dbo.sp_save_lake @lake_id=@lake;
 SET @ok=1;
 GO
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT 1 FROM sys.procedures WHERE name='sp_lake_fish_assign_name' AND schema_id=SCHEMA_ID('dbo'))
+    DROP PROCEDURE dbo.sp_lake_fish_assign_name
+GO
+-- Caller: FishFind.Web native Resources/wbAddFish.aspx endpoint.
+-- Preserve its Resolve/AddFish pair: ranked name lookup, ANY existing evidence, then spAddFish.
+-- No request-wide transaction: earlier names stay committed when a later request operation fails.
+CREATE PROCEDURE dbo.sp_lake_fish_assign_name
+    @lake uniqueidentifier,@name nvarchar(256),@source nvarchar(512)
+AS
+SET NOCOUNT ON;
+DECLARE @sid int,@fish uniqueidentifier,@fishName nvarchar(64),@existing int;
+SELECT TOP 1 @sid=f.sid,@fish=f.fish_id,@fishName=s.fish_name,
+    @existing=(SELECT COUNT(*) FROM dbo.lake_fish lf WHERE lf.lake_id=@lake AND lf.fish_id=f.fish_id)
+FROM dbo.SearchFishList(@name) s JOIN dbo.fish f ON f.fish_id=s.fish_id ORDER BY s.irank ASC;
+IF @sid IS NULL
+BEGIN
+    SELECT CAST(NULL AS varchar(36)) AS fish_id,CAST(NULL AS nvarchar(64)) AS fish_name,CAST('notfound' AS varchar(10)) AS status;
+    RETURN;
+END;
+IF @existing=0
+    EXEC dbo.spAddFish @lake,@sid,@source,0,0,N'wbAddFish';
+-- As in the legacy handler, spAddFish's caught-error result is not a thrown error and the
+-- attempted non-existing assignment is still reported added. Do not replace existing evidence.
+SELECT CONVERT(varchar(36),@fish) AS fish_id,@fishName AS fish_name,
+    CAST(CASE WHEN @existing>0 THEN 'exists' ELSE 'added' END AS varchar(10)) AS status;
+GO
