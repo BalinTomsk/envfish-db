@@ -22,11 +22,13 @@ F() { echo "ISNULL(CONVERT(varchar(30), $1, 3), '\\N')"; }
 I() { echo "ISNULL(CAST($1 AS varchar(12)), '\\N')"; }
 D() { echo "CONVERT(varchar(27), $1, 121)"; }
 
-point_query() {   # $1 = lake_dam | lake_waterfall
+point_query() {   # $1 = lake_dam | lake_waterfall, $2 = dam | waterfall (fn_lake_barrier_map.barrier)
     local t=$1
     echo "SELECT $(G ${t}_id), $(G lake_id), $(T ${t}_name), $(T ${t}_type), $(T CGNDB), $(G chn_feature_id),
-                 $(T cabd_id), $(F lat), $(F lon), $(T province), $(T link_method), $(I link_distance_m), $(D ${t}_stamp)
-          FROM dbo.$t ORDER BY ${t}_id"
+                 $(T cabd_id), $(F lat), $(F lon), $(T province), $(T link_method), $(I link_distance_m), $(D ${t}_stamp),
+                 $(I m.bar_deg)
+          FROM dbo.$t t OUTER APPLY (SELECT bar_deg FROM dbo.fn_lake_barrier_map(t.lake_id)
+                                     WHERE id = t.${t}_id AND barrier = '$2') m ORDER BY ${t}_id"
 }
 
 export_q() {      # $1 = file, $2 = query
@@ -36,8 +38,8 @@ export_q() {      # $1 = file, $2 = query
     tail -n 3 "$OUT/$1.bcp.log"
 }
 
-export_q lake_dam.tsv       "$(point_query lake_dam)"
-export_q lake_waterfall.tsv "$(point_query lake_waterfall)"
+export_q lake_dam.tsv       "$(point_query lake_dam dam)"
+export_q lake_waterfall.tsv "$(point_query lake_waterfall waterfall)"
 export_q lake_map.tsv "SELECT $(I lake_map_id), $(G lake_map_ownerid), $(B lake_map_pic), $(T lake_map_source),
        $(T lake_map_author), $(T lake_map_link), $(T lake_map_label), $(T lake_map_location), $(F lake_map_lat),
        $(F lake_map_lon), $(I lake_map_type), $(I lake_map_kind), $(T lake_map_tag), $(B lake_map_hash),

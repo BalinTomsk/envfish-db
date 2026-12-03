@@ -12,7 +12,7 @@ SET NAMES utf8mb4;
 
 LOAD DATA INFILE '/var/lib/mysql-files/envmap/lake_dam.tsv' INTO TABLE lake_dam
   CHARACTER SET ascii FIELDS TERMINATED BY '\t' LINES TERMINATED BY '\n'
-  (lake_dam_id, lake_id, @name, @type, @cgndb, chn_feature_id, @cabd, lat, lon, @prov, @link, link_distance_m, lake_dam_stamp)
+  (lake_dam_id, lake_id, @name, @type, @cgndb, chn_feature_id, @cabd, lat, lon, @prov, @link, link_distance_m, lake_dam_stamp, bar_deg)
   SET lake_dam_name = CONVERT(UNHEX(SUBSTRING(@name, 2)) USING utf16le),
       lake_dam_type = CONVERT(UNHEX(SUBSTRING(@type, 2)) USING utf16le),
       CGNDB         = CONVERT(UNHEX(SUBSTRING(@cgndb, 2)) USING utf16le),
@@ -23,7 +23,7 @@ LOAD DATA INFILE '/var/lib/mysql-files/envmap/lake_dam.tsv' INTO TABLE lake_dam
 LOAD DATA INFILE '/var/lib/mysql-files/envmap/lake_waterfall.tsv' INTO TABLE lake_waterfall
   CHARACTER SET ascii FIELDS TERMINATED BY '\t' LINES TERMINATED BY '\n'
   (lake_waterfall_id, lake_id, @name, @type, @cgndb, chn_feature_id, @cabd, lat, lon, @prov, @link, link_distance_m,
-   lake_waterfall_stamp)
+   lake_waterfall_stamp, bar_deg)
   SET lake_waterfall_name = CONVERT(UNHEX(SUBSTRING(@name, 2)) USING utf16le),
       lake_waterfall_type = CONVERT(UNHEX(SUBSTRING(@type, 2)) USING utf16le),
       CGNDB               = CONVERT(UNHEX(SUBSTRING(@cgndb, 2)) USING utf16le),

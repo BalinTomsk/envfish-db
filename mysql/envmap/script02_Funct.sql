@@ -209,7 +209,7 @@ END //
 -- Same box rules as fn_shapes_bbox_geojson (NULL for a bad box). p_limit: NULL -> 500, clamped 1..2000; named
 -- features first (by name), then unnamed, then by position; truncated = true when more were inside the box.
 -- Returns {"type":"FeatureCollection","bbox","truncated",
---          "features":[{"type":"Feature","properties":{"id","barrier","name","type","lakeId"},
+--          "features":[{"type":"Feature","properties":{"id","barrier","name","type","lakeId","barDeg"},
 --                       "geometry":{"type":"Point","coordinates":[lon,lat]}}]}
 -- barrier: "dam" / "waterfall". Served by IX_lake_dam_lat_lon / IX_lake_waterfall_lat_lon.
 -- ------------------------------------------------------------------------------------------------------------
@@ -231,11 +231,12 @@ BEGIN
     SET v_max = CASE WHEN p_limit IS NULL OR p_limit < 1 THEN 500 WHEN p_limit > 2000 THEN 2000 ELSE p_limit END;
 
     WITH b AS (
-        SELECT 'dam' AS barrier, lake_dam_id AS id, lake_dam_name AS name, lake_dam_type AS type, lake_id, lat, lon
+        SELECT 'dam' AS barrier, lake_dam_id AS id, lake_dam_name AS name, lake_dam_type AS type, lake_id, lat, lon,
+               bar_deg
           FROM lake_dam
          WHERE lat BETWEEN p_south AND p_north AND lon BETWEEN p_west AND p_east
         UNION ALL
-        SELECT 'waterfall', lake_waterfall_id, lake_waterfall_name, lake_waterfall_type, lake_id, lat, lon
+        SELECT 'waterfall', lake_waterfall_id, lake_waterfall_name, lake_waterfall_type, lake_id, lat, lon, bar_deg
           FROM lake_waterfall
          WHERE lat BETWEEN p_south AND p_north AND lon BETWEEN p_west AND p_east
     ), ranked AS (
@@ -246,7 +247,7 @@ BEGIN
         SELECT rn, total,
                JSON_OBJECT('type', 'Feature',
                            'properties', JSON_OBJECT('id', id, 'barrier', barrier, 'name', name, 'type', type,
-                                                     'lakeId', lake_id),
+                                                     'lakeId', lake_id, 'barDeg', bar_deg),
                            'geometry', JSON_OBJECT('type', 'Point', 'coordinates', JSON_ARRAY(lon, lat))) AS f
           FROM ranked
          WHERE rn <= v_max
@@ -265,7 +266,7 @@ END //
 -- ------------------------------------------------------------------------------------------------------------
 -- fn_lake_barriers_json: the waterfalls and dams linked to one water body (port of MSSQL fn_lake_barriers_json).
 -- Returns {"lakeId","waterfalls":[{"id","name","type","CGNDB","chnFeatureId","cabdId","lat","lon","province",
---          "linkMethod","linkDistanceM"}],"dams":[same fields]}; each array is [] when empty; NULL for a NULL id.
+--          "linkMethod","linkDistanceM","barDeg"}],"dams":[same fields]}; each array is [] when empty; NULL for a NULL id.
 -- Named features first by name, then unnamed by position. linkMethod name_near is less certain than the CHN links.
 -- ------------------------------------------------------------------------------------------------------------
 DROP FUNCTION IF EXISTS fn_lake_barriers_json //
@@ -282,7 +283,7 @@ BEGIN
     SELECT JSON_ARRAYAGG(JSON_OBJECT('id', lake_waterfall_id, 'name', lake_waterfall_name, 'type', lake_waterfall_type,
                                      'CGNDB', RTRIM(CGNDB), 'chnFeatureId', chn_feature_id, 'cabdId', cabd_id,
                                      'lat', lat, 'lon', lon, 'province', province, 'linkMethod', link_method,
-                                     'linkDistanceM', link_distance_m))
+                                     'linkDistanceM', link_distance_m, 'barDeg', bar_deg))
            OVER (ORDER BY lake_waterfall_name IS NULL, lake_waterfall_name, lat, lon
                  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
       INTO v_falls
@@ -292,7 +293,7 @@ BEGIN
     SELECT JSON_ARRAYAGG(JSON_OBJECT('id', lake_dam_id, 'name', lake_dam_name, 'type', lake_dam_type,
                                      'CGNDB', RTRIM(CGNDB), 'chnFeatureId', chn_feature_id, 'cabdId', cabd_id,
                                      'lat', lat, 'lon', lon, 'province', province, 'linkMethod', link_method,
-                                     'linkDistanceM', link_distance_m))
+                                     'linkDistanceM', link_distance_m, 'barDeg', bar_deg))
            OVER (ORDER BY lake_dam_name IS NULL, lake_dam_name, lat, lon
                  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
       INTO v_dams
