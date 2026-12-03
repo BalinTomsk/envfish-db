@@ -307,6 +307,28 @@ BEGIN
     ROLLBACK;
 END //
 
+-- ----------------------------------------------------------------
+-- TEST 14: fn_lake_map_pic_size / fn_lake_map_pic_part read a file in byte ranges, owner only
+-- ----------------------------------------------------------------
+DROP PROCEDURE IF EXISTS test_14 //
+CREATE PROCEDURE test_14()
+BEGIN
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 14 FAIL: unexpected SQL error' AS message; END;
+    START TRANSACTION;
+    INSERT INTO lake_map (lake_map_id, lake_map_ownerid, lake_map_pic, lake_map_source, lake_map_author, lake_map_link,
+                          lake_map_hash)
+    VALUES (900014, '4d012b12-849c-20c3-8532-2f7a21cfcc58', 0x89504E470D0A1A0A0102, 'src', 'me', '', 0x04);
+    SELECT IF(fn_lake_map_pic_size('4d012b12-849c-20c3-8532-2f7a21cfcc58', 900014) = 10
+              AND fn_lake_map_pic_size('5d012b12-849c-20c3-8532-2f7a21cfcc58', 900014) IS NULL
+              AND fn_lake_map_pic_part('4d012b12-849c-20c3-8532-2f7a21cfcc58', 900014, 0, 4) = 0x89504E47
+              AND fn_lake_map_pic_part('4d012b12-849c-20c3-8532-2f7a21cfcc58', 900014, 8, 4) = 0x0102
+              AND LENGTH(fn_lake_map_pic_part('4d012b12-849c-20c3-8532-2f7a21cfcc58', 900014, 10, 4)) = 0
+              AND fn_lake_map_pic_part('5d012b12-849c-20c3-8532-2f7a21cfcc58', 900014, 0, 4) IS NULL,
+              'TEST 14 PASS: file size and byte ranges, owner only',
+              'TEST 14 FAIL: fn_lake_map_pic_size / _part wrong') AS message;
+    ROLLBACK;
+END //
+
 DELIMITER ;
 
 CALL test_01();
@@ -322,6 +344,7 @@ CALL test_10();
 CALL test_11();
 CALL test_12();
 CALL test_13();
+CALL test_14();
 
 DROP PROCEDURE IF EXISTS test_01;
 DROP PROCEDURE IF EXISTS test_02;
@@ -336,4 +359,5 @@ DROP PROCEDURE IF EXISTS test_10;
 DROP PROCEDURE IF EXISTS test_11;
 DROP PROCEDURE IF EXISTS test_12;
 DROP PROCEDURE IF EXISTS test_13;
+DROP PROCEDURE IF EXISTS test_14;
 DROP PROCEDURE IF EXISTS t_shape;
