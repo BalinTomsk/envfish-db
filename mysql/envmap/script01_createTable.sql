@@ -66,6 +66,7 @@ CREATE TABLE lake_waterfall
     province             CHAR(2)       NULL,
     link_method          VARCHAR(16)   NULL,
     link_distance_m      INT           NULL,
+    bar_deg              SMALLINT      NULL,                -- map symbol rotation, see lake_dam
     lake_waterfall_stamp DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
     CONSTRAINT PK_lake_waterfall PRIMARY KEY (lake_waterfall_id),
     INDEX IX_lake_waterfall_lake (lake_id),
@@ -75,6 +76,7 @@ CREATE TABLE lake_waterfall
     UNIQUE KEY UK_lake_waterfall_cabd (cabd_id),
     CONSTRAINT CK_lake_waterfall_lat    CHECK (lat BETWEEN -90 AND 90),
     CONSTRAINT CK_lake_waterfall_lon    CHECK (lon BETWEEN -180 AND 180),
+    CONSTRAINT CK_lake_waterfall_bar    CHECK (bar_deg BETWEEN 0 AND 179),
     CONSTRAINT CK_lake_waterfall_link   CHECK (link_method IN ('chn_network', 'chn_polygon', 'name_near', 'manual')),
     CONSTRAINT CK_lake_waterfall_linked CHECK (lake_id IS NULL OR link_method IS NOT NULL)
 ) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
@@ -96,6 +98,10 @@ CREATE TABLE lake_dam
     province             CHAR(2)       NULL,
     link_method          VARCHAR(16)   NULL,
     link_distance_m      INT           NULL,
+    -- Map symbol rotation in degrees (0..179, CSS clockwise): across a river, along a lake shore. Copied from MSSQL
+    -- dbo.fn_lake_barrier_map.bar_deg by the export: it needs the nearest shape clipped to 1 km and the closest
+    -- point on it (ShortestLineTo / STBoundary), which MySQL lacks. NULL = no shape within 1 km (small plain mark).
+    bar_deg              SMALLINT      NULL,
     lake_dam_stamp       DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
     CONSTRAINT PK_lake_dam PRIMARY KEY (lake_dam_id),
     INDEX IX_lake_dam_lake (lake_id),
@@ -105,6 +111,7 @@ CREATE TABLE lake_dam
     UNIQUE KEY UK_lake_dam_cabd (cabd_id),
     CONSTRAINT CK_lake_dam_lat    CHECK (lat BETWEEN -90 AND 90),
     CONSTRAINT CK_lake_dam_lon    CHECK (lon BETWEEN -180 AND 180),
+    CONSTRAINT CK_lake_dam_bar    CHECK (bar_deg BETWEEN 0 AND 179),
     CONSTRAINT CK_lake_dam_link   CHECK (link_method IN ('chn_network', 'chn_polygon', 'name_near', 'manual')),
     CONSTRAINT CK_lake_dam_linked CHECK (lake_id IS NULL OR link_method IS NOT NULL)
 ) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;

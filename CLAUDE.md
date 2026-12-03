@@ -633,6 +633,8 @@ A **third** MySQL database, on the same debian-mysql droplet as `envdata` but on
   in OUT parameters (`created`/`existing`/`updated`/`duplicate`/`deleted`/`not_found`), dedup per (owner, SHA1(bytes +
   link)) as MSSQL `sp_add_lake_map`, every call checks the owner. Caller: the envmap service. Tests:
   `UNIT_TESTS/unit_test@EnvmapWrite.sql` (7).
+- **`bar_deg`** (`lake_dam`, `lake_waterfall`): the map symbol rotation, a copy of MSSQL `fn_lake_barrier_map.bar_deg`
+  (MySQL lacks `ShortestLineTo` / `STBoundary`). Refresh it with `load/bar_deg_update.sh` after shapes or barriers change.
 - **`Lake_Shape_index`** (envmap-only cache: len_m + lon/lat rectangle per shape) is what makes tiles fast (5-degree box
   20.8 s -> see CHANGELOG). Only the `TR_Lake_Shape_index_*` triggers write it (`script02_Proc.sql`; they fire for
   LOAD DATA, not for TRUNCATE); `sp_lake_shape_index_fill(NULL | lake_id)` rebuilds it.

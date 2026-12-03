@@ -142,18 +142,20 @@ BEGIN
     DECLARE v JSON;
     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 7 FAIL: unexpected SQL error' AS message; END;
     START TRANSACTION;
-    INSERT INTO lake_dam (lake_dam_id, lake_dam_name, lake_dam_type, lat, lon)
-    VALUES ('a0000000-0000-4000-8000-000000000001', NULL, NULL, -84.5, -179.5),
-           ('a0000000-0000-4000-8000-000000000002', 'Test Dam', 'Dam', -84.6, -179.6),
-           ('a0000000-0000-4000-8000-000000000003', 'Far Dam', 'Dam', -80.0, -179.6);
+    INSERT INTO lake_dam (lake_dam_id, lake_dam_name, lake_dam_type, lat, lon, bar_deg)
+    VALUES ('a0000000-0000-4000-8000-000000000001', NULL, NULL, -84.5, -179.5, NULL),
+           ('a0000000-0000-4000-8000-000000000002', 'Test Dam', 'Dam', -84.6, -179.6, 90),
+           ('a0000000-0000-4000-8000-000000000003', 'Far Dam', 'Dam', -80.0, -179.6, NULL);
     INSERT INTO lake_waterfall (lake_waterfall_id, lake_waterfall_name, lat, lon)
     VALUES ('b0000000-0000-4000-8000-000000000001', 'Test Falls', -84.7, -179.7);
     SET v = fn_barriers_bbox_geojson(-179.9, -84.9, -179.0, -84.0, NULL);
     SELECT IF(JSON_LENGTH(v, '$.features') = 3
               AND JSON_UNQUOTE(JSON_EXTRACT(v, '$.features[2].properties.id')) = 'a0000000-0000-4000-8000-000000000001'
               AND JSON_UNQUOTE(JSON_EXTRACT(v, '$.features[0].properties.barrier')) IN ('dam', 'waterfall')
-              AND JSON_EXTRACT(v, '$.features[0].geometry.coordinates[0]') < -179,
-              'TEST 7 PASS: 3 barriers in the box, unnamed last, [lon, lat]',
+              AND JSON_EXTRACT(v, '$.features[0].geometry.coordinates[0]') < -179
+              AND JSON_EXTRACT(v, '$.features[0].properties.barDeg') = 90
+              AND JSON_TYPE(JSON_EXTRACT(v, '$.features[2].properties.barDeg')) = 'NULL',
+              'TEST 7 PASS: 3 barriers in the box, unnamed last, [lon, lat], barDeg',
               'TEST 7 FAIL: fn_barriers_bbox_geojson wrong') AS message;
     ROLLBACK;
 END //
@@ -168,9 +170,9 @@ BEGIN
     DECLARE v_none JSON;
     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 8 FAIL: unexpected SQL error' AS message; END;
     START TRANSACTION;
-    INSERT INTO lake_dam (lake_dam_id, lake_id, lake_dam_name, CGNDB, lat, lon, link_method, link_distance_m)
+    INSERT INTO lake_dam (lake_dam_id, lake_id, lake_dam_name, CGNDB, lat, lon, link_method, link_distance_m, bar_deg)
     VALUES ('a0000000-0000-4000-8000-000000000011', '4d012b12-849c-20c3-8532-2f7a21cfcc58', 'Dam B', 'ZZT11', 45, -79,
-            'chn_network', 12);
+            'chn_network', 12, 35);
     INSERT INTO lake_waterfall (lake_waterfall_id, lake_id, lake_waterfall_name, lat, lon, link_method)
     VALUES ('b0000000-0000-4000-8000-000000000011', '4d012b12-849c-20c3-8532-2f7a21cfcc58', 'Falls A', 45.1, -79,
             'manual');
@@ -180,6 +182,8 @@ BEGIN
               AND JSON_UNQUOTE(JSON_EXTRACT(v, '$.dams[0].CGNDB')) = 'ZZT11'
               AND JSON_EXTRACT(v, '$.dams[0].linkDistanceM') = 12
               AND JSON_UNQUOTE(JSON_EXTRACT(v, '$.waterfalls[0].linkMethod')) = 'manual'
+              AND JSON_EXTRACT(v, '$.dams[0].barDeg') = 35
+              AND JSON_TYPE(JSON_EXTRACT(v, '$.waterfalls[0].barDeg')) = 'NULL'
               AND JSON_LENGTH(v_none, '$.dams') = 0 AND JSON_LENGTH(v_none, '$.waterfalls') = 0,
               'TEST 8 PASS: lake barriers listed, empty arrays when none',
               'TEST 8 FAIL: fn_lake_barriers_json wrong') AS message;

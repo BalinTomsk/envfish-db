@@ -2,6 +2,16 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-03: **envmap: `bar_deg` on `lake_dam` / `lake_waterfall`** (the map symbol rotation, 0..179 or NULL), so the
+  website can draw dams and waterfalls from the envmap service. MySQL cannot compute it (MSSQL `fn_lake_barrier_map`
+  clips the nearest shape to 1 km and takes the closest point on it: `ShortestLineTo` / `STBoundary`), so it is a copy:
+  `load/export_envionx.sh` exports it with the rows, `load/bar_deg_update.sh` (CTRL) writes an UPDATE file for a loaded
+  database (37 batches, 36,314 rows; 18,472 of 23,391 dams have an angle). `fn_lake_barriers_json` and
+  `fn_barriers_bbox_geojson` return it as `barDeg`. Tests: schema TEST 7 (range check), read TESTS 7 and 8 (`barDeg`);
+  all 27 envmap tests pass on a throwaway local database. **Not applied on the droplet yet**: on the droplet, with
+  default database `envmap` (replicates to mysql-local), run the two `ALTER TABLE ... ADD COLUMN bar_deg SMALLINT NULL
+  AFTER link_distance_m, ADD CONSTRAINT CK_..._bar CHECK (bar_deg BETWEEN 0 AND 179)`, then `script02_Funct.sql`, then
+  the `bar_deg_update.sql` file.
 - 2026-12-03: **envmap: lake_map write procedures** for the new envmap service (`efcs-backend/service/envmap`):
   `sp_lake_map_insert` / `sp_lake_map_update` / `sp_lake_map_delete` (`mysql/envmap/script02_Proc.sql`). envmap becomes
   the master of `lake_map` on the new path (the other three tables stay MSSQL copies). Port of MSSQL `sp_add_lake_map`

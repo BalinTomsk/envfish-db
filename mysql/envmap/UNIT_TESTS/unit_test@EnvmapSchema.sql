@@ -132,6 +132,31 @@ BEGIN
     ROLLBACK;
 END //
 
+-- ----------------------------------------------------------------
+-- TEST 7: bar_deg takes 0..179 or NULL and refuses 180 (CK_lake_dam_bar, CK_lake_waterfall_bar)
+-- ----------------------------------------------------------------
+DROP PROCEDURE IF EXISTS test_07 //
+CREATE PROCEDURE test_07()
+BEGIN
+    DECLARE v_refused INT DEFAULT 0;
+    DECLARE v_n INT DEFAULT 0;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 7 FAIL: unexpected SQL error' AS message; END;
+    START TRANSACTION;
+    INSERT INTO lake_dam (lake_dam_id, lat, lon, bar_deg) VALUES ('a0000000-0000-4000-8000-000000000071', 45, -79, 0),
+                                                                ('a0000000-0000-4000-8000-000000000072', 45, -79, 179),
+                                                                ('a0000000-0000-4000-8000-000000000073', 45, -79, NULL);
+    BEGIN
+        DECLARE CONTINUE HANDLER FOR 3819 SET v_refused = v_refused + 1;
+        INSERT INTO lake_dam (lake_dam_id, lat, lon, bar_deg) VALUES ('a0000000-0000-4000-8000-000000000074', 45, -79, 180);
+        INSERT INTO lake_waterfall (lake_waterfall_id, lat, lon, bar_deg)
+        VALUES ('b0000000-0000-4000-8000-000000000074', 45, -79, 180);
+    END;
+    SELECT COUNT(*) INTO v_n FROM lake_dam WHERE lake_dam_id LIKE 'a0000000-0000-4000-8000-00000000007%';
+    SELECT IF(v_n = 3 AND v_refused = 2, 'TEST 7 PASS: bar_deg 0..179 / NULL kept, 180 refused',
+                                         'TEST 7 FAIL: bar_deg checks wrong') AS message;
+    ROLLBACK;
+END //
+
 DELIMITER ;
 
 CALL test_01();
@@ -140,6 +165,7 @@ CALL test_03();
 CALL test_04();
 CALL test_05();
 CALL test_06();
+CALL test_07();
 
 DROP PROCEDURE IF EXISTS test_01;
 DROP PROCEDURE IF EXISTS test_02;
@@ -147,3 +173,4 @@ DROP PROCEDURE IF EXISTS test_03;
 DROP PROCEDURE IF EXISTS test_04;
 DROP PROCEDURE IF EXISTS test_05;
 DROP PROCEDURE IF EXISTS test_06;
+DROP PROCEDURE IF EXISTS test_07;
