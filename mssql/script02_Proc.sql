@@ -5392,3 +5392,88 @@ IF @existing=0
 SELECT CONVERT(varchar(36),@fish) AS fish_id,@fishName AS fish_name,
     CAST(CASE WHEN @existing>0 THEN 'exists' ELSE 'added' END AS varchar(10)) AS status;
 GO
+
+SET QUOTED_IDENTIFIER ON
+GO
+SET ANSI_NULLS ON
+GO
+-- Account portal contracts. Preserve inline ASPX SQL behavior; callers are the native
+-- EmailSignIn, AccountProfile and confirmation repositories. Transactions belong to callers.
+IF OBJECT_ID('dbo.sp_email_login_token_store','P') IS NOT NULL DROP PROCEDURE dbo.sp_email_login_token_store
+GO
+CREATE PROCEDURE dbo.sp_email_login_token_store @email varchar(255),@hash binary(32),@minutes int AS
+BEGIN
+ SET NOCOUNT ON;
+ DELETE dbo.EmailLoginToken WHERE expiresUtc<DATEADD(day,-1,SYSUTCDATETIME());
+ INSERT dbo.EmailLoginToken(email,tokenHash,expiresUtc) VALUES(@email,@hash,DATEADD(minute,@minutes,SYSUTCDATETIME()));
+END
+GO
+IF OBJECT_ID('dbo.sp_email_login_token_claim','P') IS NOT NULL DROP PROCEDURE dbo.sp_email_login_token_claim
+GO
+CREATE PROCEDURE dbo.sp_email_login_token_claim @hash binary(32) AS
+BEGIN
+ SET NOCOUNT ON;
+ UPDATE dbo.EmailLoginToken SET usedUtc=SYSUTCDATETIME() OUTPUT inserted.email
+ WHERE tokenHash=@hash AND usedUtc IS NULL AND expiresUtc>SYSUTCDATETIME();
+END
+GO
+IF OBJECT_ID('dbo.sp_email_change_token_store','P') IS NOT NULL DROP PROCEDURE dbo.sp_email_change_token_store
+GO
+CREATE PROCEDURE dbo.sp_email_change_token_store @id uniqueidentifier,@email varchar(128),@hash binary(32),@minutes int AS
+BEGIN
+ SET NOCOUNT ON;
+ DELETE dbo.EmailChangeToken WHERE userId=@id OR expiresUtc<SYSUTCDATETIME();
+ INSERT dbo.EmailChangeToken(userId,newEmail,tokenHash,expiresUtc) VALUES(@id,@email,@hash,DATEADD(minute,@minutes,SYSUTCDATETIME()));
+END
+GO
+IF OBJECT_ID('dbo.sp_account_email_confirm','P') IS NOT NULL DROP PROCEDURE dbo.sp_account_email_confirm
+GO
+CREATE PROCEDURE dbo.sp_account_email_confirm @hash binary(32) AS
+BEGIN
+ SET NOCOUNT ON;
+ DECLARE @claim TABLE(id uniqueidentifier,email varchar(128));
+ UPDATE dbo.EmailChangeToken SET usedUtc=SYSUTCDATETIME() OUTPUT inserted.userId,inserted.newEmail INTO @claim
+ WHERE tokenHash=@hash AND usedUtc IS NULL AND expiresUtc>SYSUTCDATETIME();
+ DECLARE @id uniqueidentifier,@email varchar(128); SELECT @id=id,@email=LTRIM(RTRIM(email)) FROM @claim;
+ IF @id IS NULL BEGIN SELECT CAST('expired' AS varchar(32)) AS status,CAST(NULL AS varchar(128)) AS email;RETURN;END
+ -- Legacy claims before checking uniqueness/bans. A refused confirmation is consumed too.
+ IF EXISTS(SELECT 1 FROM dbo.Users WHERE email=@email AND id<>@id) BEGIN SELECT 'taken' AS status,@email AS email;RETURN;END
+ IF EXISTS(SELECT 1 FROM dbo.BannedUser WHERE email=@email) BEGIN SELECT 'banned' AS status,@email AS email;RETURN;END
+ UPDATE dbo.Users SET email=@email WHERE id=@id;
+ SELECT 'ok' AS status,@email AS email;
+END
+GO
+IF OBJECT_ID('dbo.sp_account_profile_save','P') IS NOT NULL DROP PROCEDURE dbo.sp_account_profile_save
+GO
+CREATE PROCEDURE dbo.sp_account_profile_save @actor uniqueidentifier,@id uniqueidentifier,@first nvarchar(64),@last nvarchar(64),@name varchar(64),@cell bigint,@country char(2) AS
+BEGIN
+ SET NOCOUNT ON;
+ IF @actor IS NULL OR @actor='00000000-0000-0000-0000-000000000000' OR (@actor<>@id AND @actor NOT IN ('bb30165a-fd1a-4b54-b921-9334242c9bf6','ba497981-7f23-40a2-8b59-641dbe36f442'))
+ BEGIN RAISERROR('You are not allowed to edit this account.',16,1);RETURN;END
+ UPDATE dbo.Users SET firstName=@first,lastName=@last,userName=@name,cell=@cell,country=@country WHERE id=@id;
+END
+GO
+IF OBJECT_ID('dbo.sp_account_profile_delete','P') IS NOT NULL DROP PROCEDURE dbo.sp_account_profile_delete
+GO
+CREATE PROCEDURE dbo.sp_account_profile_delete @actor uniqueidentifier,@id uniqueidentifier AS
+BEGIN
+ SET NOCOUNT ON;
+ IF @actor IS NULL OR @actor='00000000-0000-0000-0000-000000000000' OR (@actor<>@id AND @actor NOT IN ('bb30165a-fd1a-4b54-b921-9334242c9bf6','ba497981-7f23-40a2-8b59-641dbe36f442'))
+ BEGIN RAISERROR('You are not allowed to delete this account.',16,1);RETURN;END
+ UPDATE dbo.Users SET deleted=1,deletedUtc=SYSUTCDATETIME() WHERE id=@id;
+ DELETE dbo.UserExternalLogin WHERE userId=@id;
+ DELETE dbo.EmailChangeToken WHERE userId=@id;
+END
+GO
+IF OBJECT_ID('dbo.sp_account_profile_ban','P') IS NOT NULL DROP PROCEDURE dbo.sp_account_profile_ban
+GO
+CREATE PROCEDURE dbo.sp_account_profile_ban @actor uniqueidentifier,@id uniqueidentifier AS
+BEGIN
+ SET NOCOUNT ON;
+ IF @actor IS NULL OR @actor NOT IN ('bb30165a-fd1a-4b54-b921-9334242c9bf6','ba497981-7f23-40a2-8b59-641dbe36f442') OR @actor=@id
+ BEGIN RAISERROR('You are not allowed to ban this account.',16,1);RETURN;END
+ INSERT dbo.BannedUser(userId,email,cell,bannedBy)
+ SELECT id,email,cell,@actor FROM dbo.Users u WHERE id=@id AND NOT EXISTS(SELECT 1 FROM dbo.BannedUser b WHERE b.email=u.email);
+ UPDATE dbo.Users SET suspended=1 WHERE id=@id;
+END
+GO

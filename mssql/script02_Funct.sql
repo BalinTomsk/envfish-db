@@ -7205,3 +7205,44 @@ AS RETURN
                      UNION SELECT mouth_zone FROM dbo.vw_lake WHERE lake_id=@lake))))
 )
 GO
+
+SET QUOTED_IDENTIFIER ON
+GO
+SET ANSI_NULLS ON
+GO
+-- Account portal contracts. Callers: Core EmailSignIn, AccountProfile, ConfirmEmail,
+-- local registration and MobileSession/gateway credential services. No table access in web code.
+IF OBJECT_ID('dbo.fn_account_profile','IF') IS NOT NULL DROP FUNCTION dbo.fn_account_profile
+GO
+CREATE FUNCTION dbo.fn_account_profile(@id uniqueidentifier) RETURNS TABLE AS RETURN
+ SELECT id,userName,firstName,lastName,email,cell,country,postal,authType,deleted,suspended,stamp
+ FROM dbo.Users WHERE id=@id;
+GO
+IF OBJECT_ID('dbo.fn_account_id_by_email','IF') IS NOT NULL DROP FUNCTION dbo.fn_account_id_by_email
+GO
+CREATE FUNCTION dbo.fn_account_id_by_email(@email varchar(255)) RETURNS TABLE AS RETURN
+ SELECT id,email,deleted,stamp FROM dbo.Users WHERE email=@email;
+GO
+IF OBJECT_ID('dbo.fn_account_profile_validation','IF') IS NOT NULL DROP FUNCTION dbo.fn_account_profile_validation
+GO
+CREATE FUNCTION dbo.fn_account_profile_validation(@id uniqueidentifier,@email varchar(128),@cell bigint) RETURNS TABLE AS RETURN
+ SELECT CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.Users WHERE email=@email AND id<>@id) THEN 1 ELSE 0 END) AS email_taken,
+ CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.BannedUser WHERE email=@email) THEN 1 ELSE 0 END) AS email_banned,
+ CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.BannedUser WHERE cell=@cell) THEN 1 ELSE 0 END) AS cell_banned;
+GO
+IF OBJECT_ID('dbo.fn_email_login_token_age','FN') IS NOT NULL DROP FUNCTION dbo.fn_email_login_token_age
+GO
+CREATE FUNCTION dbo.fn_email_login_token_age(@email varchar(255)) RETURNS int AS
+BEGIN
+ RETURN (SELECT ISNULL(DATEDIFF(second,MAX(createdUtc),SYSUTCDATETIME()),999999) FROM dbo.EmailLoginToken WHERE email=@email);
+END
+GO
+IF OBJECT_ID('dbo.fn_account_gateway_credential','IF') IS NOT NULL DROP FUNCTION dbo.fn_account_gateway_credential
+GO
+CREATE FUNCTION dbo.fn_account_gateway_credential(@id uniqueidentifier,@stamp date) RETURNS TABLE AS RETURN
+ SELECT d.guid AS day_guid,u.prime AS user_prime,p.prime AS day_prime
+ FROM dbo.day_keys d
+ LEFT JOIN dbo.Users u ON u.id=@id AND u.prime<>0
+ LEFT JOIN dbo.Users_Prime p ON p.user_id=u.id AND p.prime<>0 AND p.day_year=CASE WHEN DATEPART(dayofyear,@stamp)>365 THEN 365 ELSE DATEPART(dayofyear,@stamp) END
+ WHERE d.stamp=@stamp;
+GO
