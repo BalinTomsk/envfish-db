@@ -1,0 +1,25 @@
+-- envmap/script0.sql: preamble of the MySQL `envmap` database (map layers for the new map service).
+--
+-- envmap holds read-only copies of four MSSQL envionx tables that the map service draws:
+--   Lake_Shape     - water-body outlines and river centre lines (geography -> GEOMETRY SRID 4326)
+--   lake_dam       - dams linked to water bodies
+--   lake_waterfall - waterfalls linked to water bodies
+--   lake_map       - maps / documents attached to a water body (binary files)
+-- MSSQL envionx stays the MASTER: envmap is filled from it (load_from_mssql.md) and never written by an editor.
+--
+-- Placement: on the debian-mysql droplet (MySQL 8.4 LTS) envmap lives on its OWN volume, volume-envmap
+-- (/mnt/volume_envmap), not on volume-tor1-waterdb with envdata. That is done with the general tablespace
+-- `envmap` (tablespace_droplet.sql, run once by root before this build); every table here names it.
+-- A local build (Docker mysql-local) creates the same tablespace inside its datadir: tablespace_local.sql.
+--
+-- Like ../envdata/script0.sql this does not CREATE DATABASE / USE: the target database is selected by the
+-- connection (build.cmd <host> <user> envmap).
+--
+-- Conventions of every envmap script:
+--   * same table and column names as MSSQL (names are case-sensitive on Linux: Lake_Shape, not lake_shape);
+--   * uniqueidentifier -> CHAR(36), lower case (as envdata); datetime2 -> DATETIME(6), UTC;
+--     nvarchar -> VARCHAR utf8mb4; varbinary(max) -> LONGBLOB; float -> DOUBLE;
+--   * no foreign keys: the Lake table is not copied, lake_id is a plain GUID of MSSQL Lake;
+--   * MSSQL filtered unique indexes (WHERE col IS NOT NULL) become plain UNIQUE keys: MySQL already lets
+--     a UNIQUE key hold many NULLs.
+SET NAMES utf8mb4;

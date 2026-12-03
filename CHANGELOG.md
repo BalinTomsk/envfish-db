@@ -2,6 +2,28 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-02: **New MySQL database `envmap`** (`mysql/envmap/`) for the new map service: copies of MSSQL envionx
+  `Lake_Shape` (geography -> `GEOMETRY SRID 4326` + spatial index), `lake_dam`, `lake_waterfall`, `lake_map`, same names
+  and columns, no foreign keys. On the debian-mysql droplet its tables live in the general tablespace `envmap` on
+  volume-envmap (`tablespace_droplet.sql`; needs `innodb_directories` + a MySQL restart). Data copy:
+  `load/export_envionx.sh` (bcp, text as UTF-16LE hex, WKB hex) -> `load/load_envmap.sh` (LOAD DATA, binlog off for
+  the session). Tests: `envmap/UNIT_TESTS/unit_test@EnvmapSchema.sql` (6, pass on local MySQL 8.0.46). Trial load of
+  25,000 shapes + all dams / waterfalls / maps on local MySQL matched MSSQL (counts, accented names, map MD5s, first
+  point and length of sampled shapes). **Applied to the debian-mysql droplet 2026-12-02** (MySQL restarted 19:00 UTC for
+  `innodb_directories`; tablespace file /mnt/volume_envmap/mysql/envmap.ibd, 3.8 GB): row counts, total WKB bytes
+  (2,206,576,043), shape type / lake counts, map MD5s and name lengths all equal CTRL envionx; bbox queries use
+  `SIDX_Lake_Shape`; the 6 unit tests pass on 8.4.13 too.
+  **Read surface added the same day** (`envmap/script02_Funct.sql`, `script02_Proc.sql`): `fn_shapes_bbox_geojson`,
+  `fn_lake_shape_geojson`, `fn_barriers_bbox_geojson`, `fn_lake_barriers_json`, `fn_lake_map_list_json`,
+  `fn_lake_map_pic` (ports of the MSSQL readers, no lake names), plus `IX_lake_dam_lat_lon` / `IX_lake_waterfall_lat_lon`.
+  Two fixes found on real data, each with a test that failed first: ERROR 1038 "Out of sort memory" for one large
+  outline (the shape readers raise the session `sort_buffer_size` to 64 MB and restore it), and a 20.8 s 5-degree tile
+  (every touched shape was read). New envmap-only cache `Lake_Shape_index` (length + lon/lat rectangle per shape,
+  written only by the `TR_Lake_Shape_index_*` triggers, rebuilt by `sp_lake_shape_index_fill`): filled on the droplet
+  in 5 min 41 s (456,469 rows, drift 0); the 5-degree tile now 2.7 s cold / 1.8 s warm, Great Slave Lake zoom 10 0.34 s,
+  Toronto zoom 12 0.09 s, Great Slave Lake at detail 3000 0.11 s. Tests: `unit_test@EnvmapRead.sql` (13) +
+  `unit_test@EnvmapSchema.sql` (6), all pass on local MySQL 8.0.46 and on the droplet's 8.4.13.
+
 - 2026-12-02: **West Virginia water bodies** (fishfind `us_import\west_virginia.md`): USGS NHD + GNIS -> 8,444 new rows
   (145 lakes / reservoirs, 8,299 rivers / channels), 81 existing rows filled, 8,507 map shapes (CTRL only), 47 falls +
   120 dams, 5,819 fish pairs (WVDNR public fishing lakes, stocked trout streams, candy darter streams + GBIF), 7,871
