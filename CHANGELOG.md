@@ -2,6 +2,77 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-02: **West Virginia water bodies** (fishfind `us_import\west_virginia.md`): USGS NHD + GNIS -> 8,444 new rows
+  (145 lakes / reservoirs, 8,299 rivers / channels), 81 existing rows filled, 8,507 map shapes (CTRL only), 47 falls +
+  120 dams, 5,819 fish pairs (WVDNR public fishing lakes, stocked trout streams, candy darter streams + GBIF), 7,871
+  `state_id` (97 lakes = WVDEP lake assessment unit from EPA ATTAINS, 7,774 streams = WVDEP stream code), rivers through
+  lakes (66 side-2 rows), 22 source water bodies, 72 State fixes + 16 border mouths -> WV, Kanawha / Shenandoah point
+  fixes, 3,768 GNIS places in `dbo.City`, city / county / municipality / road / 3DEP height fills, 3 lake heights by
+  hand. Data scripts only (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-02**
+  (incl. a 4-row place-field follow-up for the moved Kanawha / Shenandoah points).
+
+- 2026-12-02: **Virginia water bodies** (fishfind `us_import\virginia.md`): USGS NHD + GNIS -> 8,210 new rows (1,202
+  lakes / reservoirs, 7,008 rivers / channels), 133 existing rows filled, 8,327 map shapes (CTRL only), 88 falls + 514
+  dams, 39,803 fish pairs (VA DWR VAFWIS observations, stocked trout, cold water streams, anadromous fish use areas +
+  GBIF), 1,954 `state_id` = VA DEQ assessment unit (EPA ATTAINS; 147 lakes, 1,807 streams), rivers through lakes (502
+  side-2 rows), 65 source water bodies, 117 State fixes + 10 Potomac mouths -> VA, Lake Champlain's 'VA' points ->
+  VT / NY, 8,340 GNIS places in `dbo.City`, city / county / municipality / road / 3DEP height fills, 5 lake heights by
+  hand. Data scripts only (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-02**
+  (all but the shapes; production counts = CTRL, verified from the log + MCP; one-off scripts deleted).
+
+- 2026-12-01: **South Carolina water bodies** (fishfind `us_import\south_carolina.md`): USGS NHD + GNIS -> 5,022 new
+  rows (1,536 lakes / reservoirs, 3,486 rivers / channels), 101 existing rows filled, 5,091 map shapes (CTRL only), 78
+  falls + 386 dams, 6,126 fish pairs (GBIF; SCDNR publishes no species per water body), 413 `state_id` = SC DES
+  assessment unit (EPA ATTAINS; in SC a monitoring station: 17 lakes, 396 streams), rivers through lakes (631 side-2
+  rows), 103 source water bodies, 78 State fixes + 30 Savannah / Chattooga mouths -> SC, 2,680 GNIS places in
+  `dbo.City`, city / county / municipality / road / 3DEP height fills, 2 lake heights and 1 lake's points by hand.
+  Data scripts only (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-01 (verified from the run log + MCP).**
+
+- 2026-12-01: **Oklahoma water bodies** (fishfind `us_import\oklahoma.md`): USGS NHD + GNIS -> 5,562 new rows (2,722
+  lakes / reservoirs, 2,840 rivers / channels), 106 existing rows filled, 5,628 map shapes (CTRL only; Lake Texoma's
+  polygon replaced by the full 347 km2 outline on CTRL), 36 falls + 203 dams, 15,789 fish pairs (OWRB stream
+  monitoring collections + GBIF), 1,275 `state_id` = Oklahoma WQS / Integrated Report waterbody id (OWRB; 333 lakes,
+  942 streams), rivers through lakes (436 side-2 rows), 23 source water bodies, 78 State fixes + 3 Red River mouths ->
+  OK, 155 GNIS places in `dbo.City`, city / county / municipality / road / 3DEP height fills, 9 lake heights by hand.
+  Data scripts only (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-01 (verified from the run log + MCP).**
+
+- 2026-12-01: **Ohio water bodies** (fishfind `us_import\ohio.md`): USGS NHD + GNIS -> 5,325 new rows (1,242 lakes /
+  reservoirs, 4,083 rivers / channels), 137 existing rows filled, 5,445 map shapes (CTRL only), 26 falls + 465 dams,
+  19,341 fish pairs (GBIF), 3,432 `state_id` (448 ODNR lake ids `FIPS_lakes`, 2,984 Ohio EPA stream codes), rivers
+  through lakes (247 side-2 rows), 45 source water bodies, 118 State fixes + 231 Ohio River mouths -> OH, 2,030 GNIS
+  places in `dbo.City`, city / county / municipality / road / 3DEP height fills, 5 lake heights and the Licking River
+  mouth by hand. Data scripts only (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-01 (verified from the run log + MCP).**
+
+- 2026-12-01: **New Mexico water bodies** (fishfind `us_import\new_mexico.md`): USGS NHD + GNIS -> 7,839 new rows
+  (5,538 lakes / reservoirs, 2,301 rivers / channels), 61 existing rows filled, 7,890 map shapes (CTRL only), 38 falls +
+  167 dams, 2,560 fish pairs (NMDGF Fishing Access sites + Special Trout Waters + GBIF), 306 `state_id` = NMED
+  assessment unit (EPA ATTAINS), rivers through lakes (199 side-2 rows), 143 source water bodies, 66 State fixes, 1,389
+  GNIS places in `dbo.City`, city / county / municipality / road / 3DEP height fills, 2 lake heights by hand. Data
+  scripts only (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-01 (verified from the run log + MCP).**
+
+- 2026-12-01: **New Jersey water bodies** (fishfind `us_import\new_jersey.md`): USGS NHD + GNIS -> 2,289 new rows
+  (952 lakes / reservoirs, 1,337 rivers / channels), 114 existing rows filled, 2,414 map shapes (CTRL only), 8 falls +
+  466 dams, 4,134 fish pairs (NJ Fish & Wildlife anadromous fish streams + trout stocked lakes / streams + GBIF), 354
+  `state_id` = NJDEP assessment unit (HUC14, EPA ATTAINS; rivers only), rivers through lakes (363 side-2 rows), 34
+  source water bodies, 115 State fixes + 28 border-water mouths -> NJ, 2,201 GNIS places in `dbo.City`, city / county /
+  municipality / road / 3DEP height fills, 3 lake heights and the Russia Brook mouth by hand. Data scripts only
+  (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-01 (production verified from its log + MCP).**
+
+- 2026-12-01: **North Carolina water bodies** (fishfind `us_import\north_carolina.md`): USGS NHD + GNIS -> 10,783 new
+  rows (1,547 lakes / reservoirs, 9,236 rivers / channels), 172 existing rows filled, 10,942 map shapes (CTRL only),
+  136 falls + 1,173 dams, 21,179 fish pairs (GBIF; NCWRC publishes no species per water), 1,399 `state_id` = NC DWR
+  assessment unit (EPA ATTAINS), rivers through lakes (476 side-2 rows), 85 source water bodies, 138 + 1 State fixes
+  (New River mouth NC -> WV), 3,678 GNIS places in `dbo.City`, city / county / municipality / road / 3DEP height
+  fills, 5 lake heights by hand. Data scripts only (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx
+  and production 2026-12-01 (prod_nc.log verified).**
+
+- 2026-12-01: **Wyoming water bodies** (fishfind `us_import\wyoming.md`): USGS NHD + GNIS -> 8,778 new rows (2,864
+  lakes / reservoirs, 5,914 rivers / channels), 75 existing rows filled, 8,817 map shapes (CTRL only), 219 falls + 189
+  dams, 6,685 fish pairs (WGFD Wyoming Fishing Guide + GBIF), 3,921 `state_id` = WGFD WaterID, rivers through lakes
+  (694 side-2 rows), 500 source water bodies, 38 + 1 State fixes (Niobrara River mouth WY -> NE), 500 GNIS places in
+  `dbo.City`, city / county / municipality / road / 3DEP height fills, 6 lake heights by hand. Data scripts only
+  (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-01** (production without shapes; log verified, counts equal).
+
 ## 2026-12-01 — staged native fish-assignment editor
 
 Added reusable vw_lake_fish_assignment for the full editor's replacement/history/owned-delete behavior, reusing unchanged spAddFish for suggestions. Reconciled source lake_fish.sid to verified deployed IDENTITY(1,1) NOT NULL; no live ALTER. Six failing-first regressions pass; fresh suite has 740 PASS and the same 15 baseline failures. Core has 624 passing checks plus 16 original-handler localhost checks. Production is unchanged. See mssql/LAKE_FISH_EDITOR_CONTRACTS.md.
