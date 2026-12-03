@@ -2,6 +2,16 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-03: **envmap two-way replication** (`mysql/envmap/replication/README.md`): the droplet's envmap and the
+  local `mysql-local` envmap replicate to each other, channel `envmap` on each side with `REPLICATE_DO_DB = (envmap)`.
+  GTID turned ON on both servers online (droplet without a restart, after a `WARN` pass over a full envdata water
+  cycle), server_id 1 / 2, auto-increment 2 with offsets 1 / 2, `repl_envmap` users `REQUIRE SSL`. Link: container
+  `envmap-tunnel` (`Dockerfile.tunnel`, `tunnel-entry.sh`) in mysql-local's network, one SSH connection with
+  `-L`/`-R 127.0.0.1:3407` to a restricted droplet user `envmaptunnel`. Channels start from the binlog positions at
+  setup (droplet binlog.000016:158, local binlog.000008:157) since both copies were already identical. Checked:
+  test rows inserted on each side reached the other and cross-deletes removed them (lake_dam back to 23,391 on both),
+  both channels `Yes/Yes` with 0 s lag, and envdata stays separate (job_run 575 local vs 885 droplet, unchanged).
+
 - 2026-12-02: **New MySQL database `envmap`** (`mysql/envmap/`) for the new map service: copies of MSSQL envionx
   `Lake_Shape` (geography -> `GEOMETRY SRID 4326` + spatial index), `lake_dam`, `lake_waterfall`, `lake_map`, same names
   and columns, no foreign keys. On the debian-mysql droplet its tables live in the general tablespace `envmap` on
