@@ -7,7 +7,9 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   holds a whole row in memory) went over the service's 160 MB cap. Size = `LENGTH(lake_map_pic)`, part =
   `SUBSTRING(lake_map_pic, offset + 1, length)`; both check the owner like `fn_lake_map_pic` (kept). Timing on
   mysql-local, 26.8 MB row: size 2.6 s cold / 49 ms warm, one 2 MiB part about 5 ms. Test: read TEST 14; all envmap
-  tests pass (read 14, schema 7, write 7) on a throwaway local database. Not yet applied on the droplet.
+  tests pass (read 14, schema 7, write 7) on a throwaway local database. **Applied on the droplet 2026-12-03** with
+  default database `envmap` (replicated to mysql-local): map 4 size 26,779,855, wrong owner NULL. envmap 0.1.1 uses them
+  (deployed the same day): map 4 through fishfind.info, about 61 MiB peak in the 160 MB container.
 - 2026-12-03: **envmap: `bar_deg` on `lake_dam` / `lake_waterfall`** (the map symbol rotation, 0..179 or NULL), so the
   website can draw dams and waterfalls from the envmap service. MySQL cannot compute it (MSSQL `fn_lake_barrier_map`
   clips the nearest shape to 1 km and takes the closest point on it: `ShortestLineTo` / `STBoundary`), so it is a copy:
