@@ -612,6 +612,32 @@ to MSSQL: env_service. Plan: `efcs-backend/service/env_service/docs/env_service_
 - **`water_reading` is partitioned by UTC day** (`p_YYYYMMDD` + `p_max`), kept 30 days by dropping partitions, never by
   row deletes. It has no foreign key (partitioned InnoDB cannot).
 
+## MySQL `envmap` (`mysql/envmap/`) — map layers for the map service
+
+A **third** MySQL database, on the same debian-mysql droplet as `envdata` but on its own volume (volume-envmap,
+`/mnt/volume_envmap`): read-only copies of MSSQL `Lake_Shape`, `lake_dam`, `lake_waterfall`, `lake_map`. MSSQL envionx
+stays the master. Same table/column names as MSSQL (case-sensitive on Linux), no foreign keys (no `lake` table).
+
+- **Tablespace first**: every table names the general tablespace `envmap`. Create it once per server with
+  `tablespace_droplet.sql` (droplet; header lists the `innodb_directories` / systemd steps and the restart) or
+  `tablespace_local.sql` (Docker mysql-local, file in the datadir), then `envmap/build.cmd <host> <user> envmap`.
+- **Shapes**: `GEOMETRY NOT NULL SRID 4326` is geographic in MySQL with **latitude-longitude axis order**. WKB from SQL
+  Server is x = longitude: load it with `ST_GeomFromWKB(wkb, 4326, 'axis-order=long-lat')`, never without the option.
+- **Data copy**: `load/export_envionx.sh` (CTRL, files on F:) -> files into `/var/lib/mysql-files/envmap/` ->
+  `load/load_envmap.sh` (root; `sql_log_bin = 0`, so the ~3 GB load does not fill the binlog volume).
+- **Read surface** (`script02_Funct.sql`, all return JSON / bytes so tests can assert on them): `fn_shapes_bbox_geojson`
+  (map tiles), `fn_lake_shape_geojson`, `fn_barriers_bbox_geojson`, `fn_lake_barriers_json`, `fn_lake_map_list_json`,
+  `fn_lake_map_pic`; helper `fn_shape_length_m`. Ports of the MSSQL readers minus lake names (no `lake` table). The map
+  service reads only through them. Caller not written yet - name it in each header when it exists.
+- **`Lake_Shape_index`** (envmap-only cache: len_m + lon/lat rectangle per shape) is what makes tiles fast (5-degree box
+  20.8 s -> see CHANGELOG). Only the `TR_Lake_Shape_index_*` triggers write it (`script02_Proc.sql`; they fire for
+  LOAD DATA, not for TRUNCATE); `sp_lake_shape_index_fill(NULL | lake_id)` rebuilds it.
+- **Sort buffer**: the ordered feature lists sort whole GeoJSON features; one big outline exceeds the default 256 KB
+  `sort_buffer_size` (ERROR 1038). The two shape readers raise the session value to 64 MB and restore it on every exit.
+- Function parameters that compare with table text carry `CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`: a parameter
+  takes the database default collation, which differs on servers whose default is not 0900_ai_ci (mysql-local).
+- Tests: `envmap/UNIT_TESTS` (harness copied from envdata; `config.ini` local and gitignored).
+
 ## Changelog
 
 Moved to [`CHANGELOG.md`](./CHANGELOG.md) (same directory) for readability.

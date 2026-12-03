@@ -451,3 +451,6 @@ FodyWeavers.xsd
 /docs/
 mysql/[Dd]ocs/
 mssql/[Dd]ocs/
+mysql/envmap/ffi2.sql
+mysql/envmap/UNIT_TESTS/ffi2.sql
+mysql/envmap/UNIT_TESTS/config.ini

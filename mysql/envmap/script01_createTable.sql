@@ -1,0 +1,138 @@
+-- envmap/script01_createTable.sql: tables of the map database.
+-- Ported from envfish-db/mssql/script01_createTable.sql (Lake_Shape, lake_dam, lake_waterfall, lake_map) 2026-12-02.
+-- Every table is in the general tablespace `envmap` (see script0.sql).
+
+-- ------------------------------------------------------------------------------------------------------------
+-- Lake_Shape: shapes of a water body. MSSQL geography (SRID 4326) -> GEOMETRY SRID 4326, which MySQL treats as
+--   geographic (WGS 84, distances in metres). MySQL's axis order for SRID 4326 is latitude-longitude: load WKB
+--   with ST_GeomFromWKB(wkb, 4326, 'axis-order=long-lat') (SQL Server writes x = longitude), and read back with
+--   ST_AsGeoJSON / ST_Longitude / ST_Latitude, which know the order.
+--   Lake_Shape_type: NULL legacy line, 1 river centre line, 2 water-body outline.
+--   A SPATIAL index needs a NOT NULL column with an SRID attribute; it serves bounding-box lookups
+--   (MBRIntersects / ST_Intersects) for map tiles, like MSSQL SIDX_Lake_Shape.
+--   PK as MSSQL (lake_id, Lake_Shape_id); Lake_Shape_id keeps the MSSQL identity value. The MSSQL index
+--   IDX_Lake_Shape (lake_id) is not repeated: the PK already starts with lake_id.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE Lake_Shape
+(
+    lake_id             CHAR(36)     NOT NULL,
+    Lake_Shape_id       INT          NOT NULL AUTO_INCREMENT,
+    Lake_Shape_shape    GEOMETRY     NOT NULL SRID 4326,
+    Lake_Shape_type     INT          NULL,
+    Lake_Shape_stamp    DATETIME(6)  NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_Lake_Shape PRIMARY KEY (lake_id, Lake_Shape_id),
+    UNIQUE KEY UK_Lake_Shape_id (Lake_Shape_id),
+    SPATIAL INDEX SIDX_Lake_Shape (Lake_Shape_shape)
+) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- Lake_Shape_index: envmap-only (not in MSSQL). A derived CACHE of Lake_Shape, one small row per shape, so the
+--   map-tile read (fn_shapes_bbox_geojson) can find and rank the shapes of a box without reading every shape.
+--   Measured 2026-12-02 on the droplet: a 5-degree box touches 12,940 shapes (64 MB); MBRIntersects on Lake_Shape had
+--   to read them all, 6.4 s, plus 3 s of length; the tile took 20.8 s.
+--   len_m: fn_shape_length_m (geodesic line length / outer perimeter, metres) - the "longest first" order and the
+--          "shorter than 2 pixels" cut. env: the shape's lon/lat rectangle (ST_Envelope of the shape with SRID 0,
+--          x = longitude), SRID 0 so the box test is planar and cheap.
+--   Only the triggers on Lake_Shape (TR_Lake_Shape_index_*, script02_Proc.sql) write it; sp_lake_shape_index_fill
+--   rebuilds it (after a bulk load, or if it is ever found out of step). Same rule as the MSSQL isFish cache.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE Lake_Shape_index
+(
+    lake_id             CHAR(36)     NOT NULL,
+    Lake_Shape_id       INT          NOT NULL,
+    Lake_Shape_type     INT          NULL,
+    len_m               DOUBLE       NOT NULL,
+    env                 GEOMETRY     NOT NULL SRID 0,
+    CONSTRAINT PK_Lake_Shape_index PRIMARY KEY (lake_id, Lake_Shape_id),
+    SPATIAL INDEX SIDX_Lake_Shape_index (env)
+) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- lake_waterfall: waterfalls (CGNDB / CHN / CABD). lake_waterfall_id is the MSSQL GUID (deterministic per source
+--   key, the same on every node). lake_id NULL = not linked to a water body yet.
+--   link_method: chn_network, chn_polygon, name_near, manual - required whenever lake_id is set.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE lake_waterfall
+(
+    lake_waterfall_id    CHAR(36)      NOT NULL,
+    lake_id              CHAR(36)      NULL,
+    lake_waterfall_name  VARCHAR(128)  NULL,
+    lake_waterfall_type  VARCHAR(64)   NULL,
+    CGNDB                VARCHAR(10)   NULL,
+    chn_feature_id       CHAR(36)      NULL,
+    cabd_id              VARCHAR(64)   NULL,
+    lat                  DOUBLE        NOT NULL,
+    lon                  DOUBLE        NOT NULL,
+    province             CHAR(2)       NULL,
+    link_method          VARCHAR(16)   NULL,
+    link_distance_m      INT           NULL,
+    lake_waterfall_stamp DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_lake_waterfall PRIMARY KEY (lake_waterfall_id),
+    INDEX IX_lake_waterfall_lake (lake_id),
+    INDEX IX_lake_waterfall_lat_lon (lat, lon),                -- map box lookups (fn_barriers_bbox_geojson)
+    UNIQUE KEY UK_lake_waterfall_CGNDB (CGNDB),
+    UNIQUE KEY UK_lake_waterfall_chn (chn_feature_id),
+    UNIQUE KEY UK_lake_waterfall_cabd (cabd_id),
+    CONSTRAINT CK_lake_waterfall_lat    CHECK (lat BETWEEN -90 AND 90),
+    CONSTRAINT CK_lake_waterfall_lon    CHECK (lon BETWEEN -180 AND 180),
+    CONSTRAINT CK_lake_waterfall_link   CHECK (link_method IN ('chn_network', 'chn_polygon', 'name_near', 'manual')),
+    CONSTRAINT CK_lake_waterfall_linked CHECK (lake_id IS NULL OR link_method IS NOT NULL)
+) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- lake_dam: dams, same shape and rules as lake_waterfall.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE lake_dam
+(
+    lake_dam_id          CHAR(36)      NOT NULL,
+    lake_id              CHAR(36)      NULL,
+    lake_dam_name        VARCHAR(128)  NULL,
+    lake_dam_type        VARCHAR(64)   NULL,
+    CGNDB                VARCHAR(10)   NULL,
+    chn_feature_id       CHAR(36)      NULL,
+    cabd_id              VARCHAR(64)   NULL,
+    lat                  DOUBLE        NOT NULL,
+    lon                  DOUBLE        NOT NULL,
+    province             CHAR(2)       NULL,
+    link_method          VARCHAR(16)   NULL,
+    link_distance_m      INT           NULL,
+    lake_dam_stamp       DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_lake_dam PRIMARY KEY (lake_dam_id),
+    INDEX IX_lake_dam_lake (lake_id),
+    INDEX IX_lake_dam_lat_lon (lat, lon),                      -- map box lookups (fn_barriers_bbox_geojson)
+    UNIQUE KEY UK_lake_dam_CGNDB (CGNDB),
+    UNIQUE KEY UK_lake_dam_chn (chn_feature_id),
+    UNIQUE KEY UK_lake_dam_cabd (cabd_id),
+    CONSTRAINT CK_lake_dam_lat    CHECK (lat BETWEEN -90 AND 90),
+    CONSTRAINT CK_lake_dam_lon    CHECK (lon BETWEEN -180 AND 180),
+    CONSTRAINT CK_lake_dam_link   CHECK (link_method IN ('chn_network', 'chn_polygon', 'name_near', 'manual')),
+    CONSTRAINT CK_lake_dam_linked CHECK (lake_id IS NULL OR link_method IS NOT NULL)
+) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- lake_map: maps / documents of a water body (the Editor "Maps" tab), one uploaded file per row, or an external
+--   link (lake_map_type = 0, url in lake_map_link). Many per water body; unique per (owner, hash).
+--   lake_map_type: format 0 link, 1 jpg, 2 png, 8 pdf, 9 word, 10 xls, 20 kml, ...
+--   lake_map_kind: editor category 4 link, 1 map, 2 document, 8 image.
+--   lake_map_id keeps the MSSQL identity value.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE lake_map
+(
+    lake_map_id        INT            NOT NULL AUTO_INCREMENT,
+    lake_map_ownerid   CHAR(36)       NULL,
+    lake_map_pic       LONGBLOB       NOT NULL,
+    lake_map_source    VARCHAR(255)   NOT NULL,
+    lake_map_author    VARCHAR(255)   NOT NULL,
+    lake_map_link      VARCHAR(256)   NOT NULL,
+    lake_map_label     VARCHAR(256)   NULL,
+    lake_map_location  VARCHAR(256)   NULL,
+    lake_map_lat       DOUBLE         NULL,
+    lake_map_lon       DOUBLE         NULL,
+    lake_map_type      INT            NULL,
+    lake_map_kind      INT            NULL,
+    lake_map_tag       VARCHAR(256)   NULL,
+    lake_map_hash      VARBINARY(256) NOT NULL,
+    lake_map_stamp     DATETIME(6)    NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_lake_map PRIMARY KEY (lake_map_id),
+    UNIQUE KEY UK_lake_map (lake_map_ownerid, lake_map_hash)
+) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
