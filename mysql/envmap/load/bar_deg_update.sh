@@ -11,7 +11,7 @@ DB="${MSSQL_DB:-envionx}"
 
 rows() {   # $1 = lake_dam | lake_waterfall, $2 = dam | waterfall
     sqlcmd -S "$SRV" -E -d "$DB" -h -1 -W -s ',' -Q "SET NOCOUNT ON;
-      SELECT LOWER(CAST(t.${1}_id AS char(36))), ISNULL(CAST(m.bar_deg AS varchar(3)), 'NULL')
+      SELECT LOWER(CAST(t.${1}_id AS char(36))), COALESCE(CAST(m.bar_deg AS varchar(4)), 'NULL')
         FROM dbo.$1 t OUTER APPLY (SELECT bar_deg FROM dbo.fn_lake_barrier_map(t.lake_id)
                                    WHERE id = t.${1}_id AND barrier = '$2') m
        ORDER BY t.${1}_id"
