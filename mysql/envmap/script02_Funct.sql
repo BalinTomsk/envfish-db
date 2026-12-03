@@ -342,4 +342,29 @@ BEGIN
     RETURN (SELECT lake_map_pic FROM lake_map WHERE lake_map_id = p_map_id AND lake_map_ownerid = p_owner);
 END //
 
+-- ------------------------------------------------------------------------------------------------------------
+-- fn_lake_map_pic_size / fn_lake_map_pic_part: one attached file read in byte ranges, only for the water body that
+-- owns it (NULL otherwise), so the envmap service can stream a file without holding it whole in memory (2026-12-03:
+-- a 26.8 MB map read through fn_lake_map_pic OOM-killed the 160 MB service, since MySqlConnector buffers a whole row).
+-- p_offset is 0-based; a range past the end returns an empty blob. On a warm buffer pool the size takes ~50 ms and a
+-- 2 MiB part ~5 ms for the 26.8 MB row.
+-- ------------------------------------------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS fn_lake_map_pic_size //
+CREATE FUNCTION fn_lake_map_pic_size(p_owner CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci, p_map_id INT)
+RETURNS BIGINT
+READS SQL DATA
+BEGIN
+    RETURN (SELECT LENGTH(lake_map_pic) FROM lake_map WHERE lake_map_id = p_map_id AND lake_map_ownerid = p_owner);
+END //
+
+DROP FUNCTION IF EXISTS fn_lake_map_pic_part //
+CREATE FUNCTION fn_lake_map_pic_part(p_owner CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci, p_map_id INT,
+                                     p_offset BIGINT, p_length INT)
+RETURNS LONGBLOB
+READS SQL DATA
+BEGIN
+    RETURN (SELECT SUBSTRING(lake_map_pic, p_offset + 1, p_length)
+              FROM lake_map WHERE lake_map_id = p_map_id AND lake_map_ownerid = p_owner);
+END //
+
 DELIMITER ;

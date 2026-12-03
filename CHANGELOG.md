@@ -2,6 +2,12 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-03: **envmap: `fn_lake_map_pic_size` / `fn_lake_map_pic_part`** (`mysql/envmap/script02_Funct.sql`), so the
+  envmap service can send a `lake_map` file in parts. One `fn_lake_map_pic` read of a 26.8 MB map (MySqlConnector
+  holds a whole row in memory) went over the service's 160 MB cap. Size = `LENGTH(lake_map_pic)`, part =
+  `SUBSTRING(lake_map_pic, offset + 1, length)`; both check the owner like `fn_lake_map_pic` (kept). Timing on
+  mysql-local, 26.8 MB row: size 2.6 s cold / 49 ms warm, one 2 MiB part about 5 ms. Test: read TEST 14; all envmap
+  tests pass (read 14, schema 7, write 7) on a throwaway local database. Not yet applied on the droplet.
 - 2026-12-03: **envmap: `bar_deg` on `lake_dam` / `lake_waterfall`** (the map symbol rotation, 0..179 or NULL), so the
   website can draw dams and waterfalls from the envmap service. MySQL cannot compute it (MSSQL `fn_lake_barrier_map`
   clips the nearest shape to 1 km and takes the closest point on it: `ShortestLineTo` / `STBoundary`), so it is a copy:
