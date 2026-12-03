@@ -5,7 +5,9 @@
 --   lake_dam       - dams linked to water bodies
 --   lake_waterfall - waterfalls linked to water bodies
 --   lake_map       - maps / documents attached to a water body (binary files)
--- MSSQL envionx stays the MASTER: envmap is filled from it (load_from_mssql.md) and never written by an editor.
+-- MSSQL envionx stays the MASTER of Lake_Shape, lake_dam and lake_waterfall: envmap is filled from it (load_from_mssql.md).
+-- lake_map is the exception since 2026-12-03: the envmap service writes it through sp_lake_map_insert/update/delete
+-- (script02_Proc.sql), so envmap is its master on the new path.
 --
 -- Placement: on the debian-mysql droplet (MySQL 8.4 LTS) envmap lives on its OWN volume, volume-envmap
 -- (/mnt/volume_envmap), not on volume-tor1-waterdb with envdata. That is done with the general tablespace
