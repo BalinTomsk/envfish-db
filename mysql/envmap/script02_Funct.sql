@@ -18,7 +18,7 @@
 --   * a simplified shape that collapses to a point is left out; a GeometryCollection stays one GeoJSON
 --     GeometryCollection feature (MSSQL splits it into one feature per part).
 -- Coordinates: GeoJSON [lon, lat], 6 decimals (~0.1 m).
--- Caller of every function: the new map service (not written yet). Name it here once it exists.
+-- Caller of every function: the envmap service (efcs-backend/service/envmap, MySqlEnvmapStore); docapi calls that service.
 
 DELIMITER //
 

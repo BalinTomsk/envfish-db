@@ -2,6 +2,12 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-03: **envmap: lake_map write procedures** for the new envmap service (`efcs-backend/service/envmap`):
+  `sp_lake_map_insert` / `sp_lake_map_update` / `sp_lake_map_delete` (`mysql/envmap/script02_Proc.sql`). envmap becomes
+  the master of `lake_map` on the new path (the other three tables stay MSSQL copies). Port of MSSQL `sp_add_lake_map`
+  dedup (owner + SHA1 of bytes and link), owner check on every update/delete, results in OUT parameters. Tests:
+  `unit_test@EnvmapWrite.sql` (7) + the 19 existing envmap tests, all pass on local MySQL 8.0.46. Applied on local
+  mysql-local, reached the droplet through the `envmap` replication channel.
 - 2026-12-03: **envmap two-way replication** (`mysql/envmap/replication/README.md`): the droplet's envmap and the
   local `mysql-local` envmap replicate to each other, channel `envmap` on each side with `REPLICATE_DO_DB = (envmap)`.
   GTID turned ON on both servers online (droplet without a restart, after a `WARN` pass over a full envdata water

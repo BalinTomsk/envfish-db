@@ -615,8 +615,8 @@ to MSSQL: env_service. Plan: `efcs-backend/service/env_service/docs/env_service_
 ## MySQL `envmap` (`mysql/envmap/`) — map layers for the map service
 
 A **third** MySQL database, on the same debian-mysql droplet as `envdata` but on its own volume (volume-envmap,
-`/mnt/volume_envmap`): read-only copies of MSSQL `Lake_Shape`, `lake_dam`, `lake_waterfall`, `lake_map`. MSSQL envionx
-stays the master. Same table/column names as MSSQL (case-sensitive on Linux), no foreign keys (no `lake` table).
+`/mnt/volume_envmap`): copies of MSSQL `Lake_Shape`, `lake_dam`, `lake_waterfall` (MSSQL envionx stays their master) and
+`lake_map`, which envmap is the master of since 2026-12-03 (written by the envmap service). Same table/column names as MSSQL (case-sensitive on Linux), no foreign keys (no `lake` table).
 
 - **Tablespace first**: every table names the general tablespace `envmap`. Create it once per server with
   `tablespace_droplet.sql` (droplet; header lists the `innodb_directories` / systemd steps and the restart) or
@@ -627,8 +627,12 @@ stays the master. Same table/column names as MSSQL (case-sensitive on Linux), no
   `load/load_envmap.sh` (root; `sql_log_bin = 0`, so the ~3 GB load does not fill the binlog volume).
 - **Read surface** (`script02_Funct.sql`, all return JSON / bytes so tests can assert on them): `fn_shapes_bbox_geojson`
   (map tiles), `fn_lake_shape_geojson`, `fn_barriers_bbox_geojson`, `fn_lake_barriers_json`, `fn_lake_map_list_json`,
-  `fn_lake_map_pic`; helper `fn_shape_length_m`. Ports of the MSSQL readers minus lake names (no `lake` table). The map
-  service reads only through them. Caller not written yet - name it in each header when it exists.
+  `fn_lake_map_pic`; helper `fn_shape_length_m`. Ports of the MSSQL readers minus lake names (no `lake` table). Caller:
+  the envmap service (`efcs-backend/service/envmap`), which reads only through them.
+- **Write surface** (`script02_Proc.sql`): `sp_lake_map_insert` / `sp_lake_map_update` / `sp_lake_map_delete`, results
+  in OUT parameters (`created`/`existing`/`updated`/`duplicate`/`deleted`/`not_found`), dedup per (owner, SHA1(bytes +
+  link)) as MSSQL `sp_add_lake_map`, every call checks the owner. Caller: the envmap service. Tests:
+  `UNIT_TESTS/unit_test@EnvmapWrite.sql` (7).
 - **`Lake_Shape_index`** (envmap-only cache: len_m + lon/lat rectangle per shape) is what makes tiles fast (5-degree box
   20.8 s -> see CHANGELOG). Only the `TR_Lake_Shape_index_*` triggers write it (`script02_Proc.sql`; they fire for
   LOAD DATA, not for TRUNCATE); `sp_lake_shape_index_fill(NULL | lake_id)` rebuilds it.
