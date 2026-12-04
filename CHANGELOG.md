@@ -28,6 +28,12 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   dedup (owner + SHA1 of bytes and link), owner check on every update/delete, results in OUT parameters. Tests:
   `unit_test@EnvmapWrite.sql` (7) + the 19 existing envmap tests, all pass on local MySQL 8.0.46. Applied on local
   mysql-local, reached the droplet through the `envmap` replication channel.
+- 2026-12-04: **envmap replication survives restarts.** A mysql-local restart had dropped the runtime channel filter
+  (8 droplet envdata transactions reached the local envdata; droplet unaffected) and moved secret files stopped the
+  tunnel. Filter now in `zz-envmap-replication.cnf` on both servers, droplet retries raised to 86,400, tunnel moved
+  to Docker network `envmap-net` with its key copied into the container, Rancher Desktop autostart on. Details and
+  commands: `mysql/envmap/replication/README.md`.
+
 - 2026-12-03: **envmap two-way replication** (`mysql/envmap/replication/README.md`): the droplet's envmap and the
   local `mysql-local` envmap replicate to each other, channel `envmap` on each side with `REPLICATE_DO_DB = (envmap)`.
   GTID turned ON on both servers online (droplet without a restart, after a `WARN` pass over a full envdata water
