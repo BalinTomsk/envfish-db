@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# envmap/load/export_envionx.sh: exports the 4 map tables from MSSQL envionx (CTRL) to tab-separated files
-# that load_envmap.sql reads with LOAD DATA INFILE. Run in Git Bash on CTRL:
+# envmap/load/export_envionx.sh: exports the 3 map tables MSSQL envionx (CTRL) masters (Lake_Shape, lake_dam,
+# lake_waterfall) to tab-separated files that load_envmap.sql reads with LOAD DATA INFILE. lake_map exists only in
+# envmap: before rebuilding an envmap database, dump that table from the live one and restore it afterwards.
+# Run in Git Bash on CTRL:
 #   export_envionx.sh [OUT_DIR]        (default F:/envmap_export; data stays on drive F)
 # Reads only. Encoding, chosen so no value can break a tab/newline-separated line:
 #   * GUID          -> lower-case 36-char text (as envdata)
@@ -40,17 +42,13 @@ export_q() {      # $1 = file, $2 = query
 
 export_q lake_dam.tsv       "$(point_query lake_dam dam)"
 export_q lake_waterfall.tsv "$(point_query lake_waterfall waterfall)"
-export_q lake_map.tsv "SELECT $(I lake_map_id), $(G lake_map_ownerid), $(B lake_map_pic), $(T lake_map_source),
-       $(T lake_map_author), $(T lake_map_link), $(T lake_map_label), $(T lake_map_location), $(F lake_map_lat),
-       $(F lake_map_lon), $(I lake_map_type), $(I lake_map_kind), $(T lake_map_tag), $(B lake_map_hash),
-       $(D lake_map_stamp) FROM dbo.lake_map ORDER BY lake_map_id"
 export_q Lake_Shape.tsv "SELECT $(G lake_id), $(I Lake_Shape_id), CONVERT(varchar(max), Lake_Shape_shape.STAsBinary(), 2),
        $(I Lake_Shape_type), $(D Lake_Shape_stamp) FROM dbo.Lake_Shape ORDER BY lake_id, Lake_Shape_id"
 
 # Row counts for the verification step (compare with SELECT COUNT(*) in envmap after the load).
 sqlcmd -S "$SRV" -E -d "$DB" -h -1 -W -Q "SET NOCOUNT ON;
   SELECT 'Lake_Shape', COUNT(*) FROM dbo.Lake_Shape UNION ALL SELECT 'lake_dam', COUNT(*) FROM dbo.lake_dam
-  UNION ALL SELECT 'lake_waterfall', COUNT(*) FROM dbo.lake_waterfall UNION ALL SELECT 'lake_map', COUNT(*) FROM dbo.lake_map" \
+  UNION ALL SELECT 'lake_waterfall', COUNT(*) FROM dbo.lake_waterfall" \
   | tr -s ' ' '\t' > "$OUT/source_counts.tsv"
 cat "$OUT/source_counts.tsv"
 wc -l "$OUT"/*.tsv

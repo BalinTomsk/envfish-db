@@ -832,40 +832,6 @@ GO
 
 ------------------------------------------------------------------------------
 ------------------------------------------------------------------------------
--- Maps / documents attached to a water body (the Editor "Maps" tab). Separate from
--- lake_image (which holds lake PHOTOS): a water body can have MANY maps, so the owner
--- column is NOT unique. Each row is an uploaded file (image, pdf, GIS/office doc) stored
--- as binary, or an external "Link" entry (lake_map_type = 0, url in lake_map_link).
--- Uniqueness is per (owner, hash) so the same file can attach to different water bodies
--- and re-uploading the same file/link to the same water body is a no-op.
-CREATE TABLE dbo.lake_map
-(
-    lake_map_id        int NOT NULL identity(1,1),
-    lake_map_ownerid   uniqueidentifier,
-    lake_map_pic       varbinary(max) NOT NULL,
-    lake_map_source    nvarchar(255) NOT NULL,
-    lake_map_author    nvarchar(255) NOT NULL,
-    lake_map_link      nvarchar(256) NOT NULL,
-    lake_map_label     nvarchar(256) NULL,         -- original file name; drives MIME/extension when served
-    lake_map_location  nvarchar(256) NULL,
-    lake_map_lat       float,
-    lake_map_lon       float,
-    lake_map_type      int,                        -- format: 0 link, 1 jpg, 2 png, 8 pdf, 9 word, 10 xls, 20 kml, ...
-    lake_map_kind      int,                        -- editor category: 4 link, 1 map, 2 document, 8 image
-    lake_map_tag       nvarchar(256) NULL,
-    lake_map_hash      varbinary(256) NOT NULL,
-    lake_map_stamp     datetime2 NOT NULL
-)
-GO
-ALTER TABLE dbo.lake_map ADD CONSTRAINT UK_lake_map UNIQUE (lake_map_ownerid, lake_map_hash)
-GO
-ALTER TABLE dbo.lake_map ADD CONSTRAINT DEF_lake_map_lake_map_stamp DEFAULT (GETUTCDATE()) FOR lake_map_stamp
-GO
-ALTER TABLE dbo.lake_map ADD CONSTRAINT PK_lake_map PRIMARY KEY CLUSTERED (lake_map_id ASC) ON [PRIMARY]
-GO
-
-------------------------------------------------------------------------------
-------------------------------------------------------------------------------
 --  1 - lake, 2 - river,  4 - stream, 8 - pond, 16 - marsh, 32 - backwater, 64 - creek
 --  128 - canal, 256 - Estuary, 512 - shore, 1024 - drain, 2048 - ditch, 4096 = Wetland,  8192 - Reservoir, 16385 - Sea
 CREATE TABLE water_body
@@ -1127,7 +1093,7 @@ CREATE TABLE Lake_Shape
     Lake_Shape_id       int not null identity,
     Lake_Shape_shape    geography NOT NULL,
     Lake_Shape_type     int,                       -- NULL legacy (sp_add_lake_shape line), 1 river centre line, 2 water-body outline
-                                                   -- (1/2 loaded from the Canadian Hydrospatial Network; read by fn_lake_shape_geojson)
+                                                   -- (1/2 loaded from the Canadian Hydrospatial Network; read by fn_shapes_bbox_geojson)
     Lake_Shape_stamp    datetime2 NOT NULL,
     CONSTRAINT PK_Lake_Shape PRIMARY KEY CLUSTERED (Lake_id, Lake_Shape_id)
 );
@@ -2526,10 +2492,6 @@ GO
 
 INSERT INTO merge_table ( table_name,   operation, level, field_list, field_pk, field_stamp, field_exception )
                  VALUES ('lake_image',  'IUD', 2, '', 'lake_image_id', 'lake_image_stamp', '')
-GO
-
-INSERT INTO merge_table ( table_name,   operation, level, field_list, field_pk, field_stamp, field_exception )
-                 VALUES ('lake_map',    'IUD', 2, '', 'lake_map_id', 'lake_map_stamp', '')
 GO
 
 INSERT INTO merge_table ( table_name,   operation, level, field_list, field_pk, field_stamp, field_exception ) 
