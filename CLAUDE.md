@@ -625,8 +625,12 @@ database). Table/column names as in MSSQL (case-sensitive on Linux), no foreign 
   `tablespace_local.sql` (Docker mysql-local, file in the datadir), then `envmap/build.cmd <host> <user> envmap`.
 - **Shapes**: `GEOMETRY NOT NULL SRID 4326` is geographic in MySQL with **latitude-longitude axis order**. WKB from SQL
   Server is x = longitude: load it with `ST_GeomFromWKB(wkb, 4326, 'axis-order=long-lat')`, never without the option.
-- **Data copy**: `load/export_envionx.sh` (CTRL, files on F:) -> files into `/var/lib/mysql-files/envmap/` ->
-  `load/load_envmap.sh` (root; `sql_log_bin = 0`, so the ~3 GB load does not fill the binlog volume).
+- **Data copy** (into an empty envmap): `load/export_envionx.sh` (CTRL, files on F:) -> files into
+  `/var/lib/mysql-files/envmap/` -> `load/load_envmap.sh` (root; `sql_log_bin = 0`, so the ~3 GB load does not fill the
+  binlog volume).
+- **Keeping it current**: there is no sync. After every shape or barrier load and every water-body merge on CTRL, run
+  `load/push_envmap.py --target ssh:USER@HOST` (compares and writes the SQL), then again with `--apply`. Inserts,
+  updates and deletes shapes, dams and waterfalls, `bar_deg` included, with the binary log on; never touches `lake_map`.
 - **Read surface** (`script02_Funct.sql`, all return JSON / bytes so tests can assert on them): `fn_shapes_bbox_geojson`
   (map tiles), `fn_lake_shape_geojson`, `fn_barriers_bbox_geojson`, `fn_lake_barriers_json`, `fn_lake_map_list_json`,
   `fn_lake_map_pic`; helper `fn_shape_length_m`. Ported from the MSSQL readers, minus lake names (no `lake` table). Caller:
@@ -636,7 +640,8 @@ database). Table/column names as in MSSQL (case-sensitive on Linux), no foreign 
   link)), every call checks the owner. Caller: the envmap service. Tests:
   `UNIT_TESTS/unit_test@EnvmapWrite.sql` (7).
 - **`bar_deg`** (`lake_dam`, `lake_waterfall`): the map symbol rotation, a copy of MSSQL `fn_lake_barrier_map.bar_deg`
-  (MySQL lacks `ShortestLineTo` / `STBoundary`). Refresh it with `load/bar_deg_update.sh` after shapes or barriers change.
+  (MySQL lacks `ShortestLineTo` / `STBoundary`). `load/push_envmap.py` keeps it current
+  (`load/bar_deg_update.sh` rewrites only this column).
 - **`Lake_Shape_index`** (envmap-only cache: len_m + lon/lat rectangle per shape) is what makes tiles fast (5-degree box
   20.8 s -> see CHANGELOG). Only the `TR_Lake_Shape_index_*` triggers write it (`script02_Proc.sql`; they fire for
   LOAD DATA, not for TRUNCATE); `sp_lake_shape_index_fill(NULL | lake_id)` rebuilds it.
