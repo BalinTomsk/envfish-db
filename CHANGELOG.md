@@ -2,6 +2,13 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-05: **envmap: `load/push_envmap.py`, a repeatable CTRL -> envmap push** for `Lake_Shape`, `lake_dam` and
+  `lake_waterfall` (there was no way to bring a loaded envmap up to date). Shapes are compared by id on water body, type,
+  stamp and a SHA-256 of the WKB (`sp_MergeLakes` re-links `lake_id` without a new stamp), barriers on every column with
+  `bar_deg` computed now. Compare only unless `--apply`; refuses an empty source and more than 500 deletes per table;
+  binary log on. Rehearsed on 294 water bodies in a throwaway MySQL 8.0: load, no-op second run, damaged copy repaired
+  (missing, extra, re-linked, edited and key-swapped rows), nothing left after. A compare-only run against the droplet
+  (MySQL 8.4) found all 471,036 shapes, 23,391 dams and 12,923 waterfalls in step with CTRL; nothing was applied.
 - 2026-12-05: **MSSQL: the water-body map attachments and the one-lake shape reader removed (MySQL envmap has them).**
   Dropped from the schema scripts: table `lake_map` (and its `merge_table` row), `sp_add_lake_map`, `fn_lake_map_list`,
   `fn_lake_map_handler`, `fn_lake_maps_json`, `fn_lake_shape_geojson`; `sp_MergeLakes` no longer touches `lake_map`.
