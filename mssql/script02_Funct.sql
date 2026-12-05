@@ -5530,6 +5530,34 @@ BEGIN
 END
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
+--     SELECT dbo.fn_lake_names_json(N'["eba567df-2892-e811-9104-00155d007b12"]');
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_names_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_lake_names_json
+GO
+-- fn_lake_names_json : name and type of the water bodies in a list, for map layers that come from MySQL envmap, which
+-- has no lake table. One call per answer, however many water bodies it holds (a map box: up to 2000).
+-- Caller: docapi JdbcLakeNameRepository (GET /api/v1/map/shapes, GET /api/v1/river/barriers/{guid}).
+-- @lake_ids: a JSON array of GUID strings. Returns [{"lakeId","lakeName","locType"}], each water body once; entries
+-- that are not GUIDs or not in dbo.lake are left out; [] for NULL, text that is not JSON, or no match.
+CREATE FUNCTION dbo.fn_lake_names_json( @lake_ids nvarchar(max) )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    IF ISNULL(ISJSON(@lake_ids), 0) <> 1
+        RETURN N'[]';
+
+    RETURN ISNULL((
+        SELECT CONVERT(varchar(36), l.lake_id) AS lakeId
+             , l.lake_name                     AS lakeName
+             , l.locType                       AS locType
+          FROM dbo.lake l
+         WHERE l.lake_id IN (SELECT TRY_CONVERT(uniqueidentifier, j.[value]) FROM OPENJSON(@lake_ids) j)
+         ORDER BY l.lake_id
+           FOR JSON PATH, INCLUDE_NULL_VALUES
+    ), N'[]');
+END
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
 --     SELECT dbo.fn_lake_barriers_json('eba567df-2892-e811-9104-00155d007b12');   -- Nepisiguit River (NB)
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_barriers_json' AND xtype = 'FN')
     DROP FUNCTION dbo.fn_lake_barriers_json

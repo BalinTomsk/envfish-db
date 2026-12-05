@@ -2,6 +2,11 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-05: **MSSQL: `dbo.fn_lake_names_json`** (new): name and type of the water bodies in a JSON array of GUIDs, for
+  docapi 1.47.0, whose map layers come from MySQL envmap (no lake table). Test: `unit_test@LakeNamesJson` (3), passed
+  against a minimal `dbo.Lake` in `tempdb` and on CTRL envionx. **Applied on CTRL envionx 2026-12-05** (2,000 real
+  water bodies: all returned, names and types equal, 11 ms). **Applied on production 2026-12-05** (same definition as CTRL; 2,000 water
+  bodies: all returned, names and types equal, 364 ms).
 - 2026-12-05: **envmap: `load/push_envmap.py`, a repeatable CTRL -> envmap push** for `Lake_Shape`, `lake_dam` and
   `lake_waterfall` (there was no way to bring a loaded envmap up to date). Shapes are compared by id on water body, type,
   stamp and a SHA-256 of the WKB (`sp_MergeLakes` re-links `lake_id` without a new stamp), barriers on every column with
