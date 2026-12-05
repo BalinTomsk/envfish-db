@@ -2260,36 +2260,6 @@ AS
          WHERE fish_id = @fish_id);
 GO
 ------------------------------------------------------------------------------
-IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_map_handler' AND xtype = 'FN')
-    DROP function dbo.fn_lake_map_handler
-GO
--- used in ~/Editor/HandlerImage.ashx to serve one attached map/document by id for its owner
--- SELECT dbo.fn_lake_map_handler( 'fc0d917b-d053-11d8-92e2-080020a0f4c9', 7 )
-CREATE FUNCTION dbo.fn_lake_map_handler( @owner uniqueidentifier, @map_id int )
-RETURNS varbinary(max) WITH SCHEMABINDING
-BEGIN
-    RETURN
-        (SELECT TOP 1 lake_map_pic FROM dbo.lake_map
-            WHERE lake_map_id = @map_id AND lake_map_ownerid = @owner);
-END
-GO
-------------------------------------------------------------------------------
-IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_map_list' AND xtype = 'IF')
-    DROP function dbo.fn_lake_map_list
-GO
--- used in ~/Editor/LakeMap.aspx to list every map/document/link attached to a water body
--- SELECT * FROM dbo.fn_lake_map_list( 'fc0d917b-d053-11d8-92e2-080020a0f4c9' )
-CREATE FUNCTION dbo.fn_lake_map_list( @owner uniqueidentifier )
-RETURNS  TABLE
-  WITH SCHEMABINDING
-AS
-  RETURN
-        (SELECT lake_map_id, lake_map_type, lake_map_kind, lake_map_source, lake_map_author,
-                lake_map_link, lake_map_label, lake_map_stamp
-         FROM dbo.lake_map
-         WHERE lake_map_ownerid = @owner);
-GO
-------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_fish_document' AND xtype = 'IF')
     DROP function dbo.fn_fish_document
 GO
@@ -5338,48 +5308,6 @@ BEGIN
 END
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
---     SELECT dbo.fn_lake_maps_json('a55caadf-2892-e811-9104-00155d007b12');
-IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_maps_json' AND xtype = 'FN')
-    DROP function dbo.fn_lake_maps_json
-GO
--- fn_lake_maps_json : the Maps tab (LakeMap.aspx) — the lake_map attachments, each file's bytes
--- embedded base64 (an external-link attachment has NULL/empty pic).
-CREATE FUNCTION dbo.fn_lake_maps_json( @lake_id uniqueidentifier )
-RETURNS NVARCHAR(MAX)
-AS
-BEGIN
-    RETURN
-    (
-        SELECT TOP 1
-            CONVERT(varchar(36), l.lake_id) AS guid,
-            l.lake_name                     AS lakeName,
-            JSON_QUERY(ISNULL((
-                SELECT
-                    m.lake_map_id                              AS id,
-                    m.lake_map_source                          AS source,
-                    m.lake_map_author                          AS author,
-                    m.lake_map_link                            AS link,
-                    m.lake_map_label                           AS label,
-                    m.lake_map_location                        AS location,
-                    m.lake_map_lat                             AS lat,
-                    m.lake_map_lon                             AS lon,
-                    m.lake_map_type                            AS type,
-                    m.lake_map_kind                            AS kind,
-                    m.lake_map_tag                             AS tag,
-                    CONVERT(varchar(10), m.lake_map_stamp, 23) AS date,
-                    m.lake_map_pic                             AS pic
-                FROM dbo.lake_map m
-                WHERE m.lake_map_ownerid = l.lake_id
-                ORDER BY m.lake_map_stamp
-                FOR JSON PATH, INCLUDE_NULL_VALUES
-            ), N'[]')) AS maps
-        FROM dbo.lake l
-        WHERE l.lake_id = @lake_id
-        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
-    );
-END
-GO
------------------------------------------------------------------------------------------------------------------------------------------------
 --     SELECT dbo.fn_lake_source_json('a55caadf-2892-e811-9104-00155d007b12');
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_source_json' AND xtype = 'FN')
     DROP function dbo.fn_lake_source_json
@@ -5733,8 +5661,8 @@ IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_shape_geojson_parts' AND xt
     DROP FUNCTION dbo.fn_shape_geojson_parts
 GO
 -- fn_shape_geojson_parts : one geography as GeoJSON geometries, one row per part: (part, gtype, coordinates).
--- The one WKT -> GeoJSON converter for Lake_Shape. Called by dbo.fn_lake_shape_geojson (one water body, river-viewer
--- map) and dbo.fn_shapes_bbox_geojson (map tiles, docapi GET /api/v1/map/shapes for the envfish-droid app).
+-- The one WKT -> GeoJSON converter for Lake_Shape. Called by dbo.fn_shapes_bbox_geojson (map tiles, docapi
+-- GET /api/v1/map/shapes for the envfish-droid app). One water body's shapes are read from MySQL envmap.
 -- A GeometryCollection (what geography Reduce can make of a polygon with small islands) is split into its parts
 -- (part = 1..n; a plain geometry is part 0). Only LineString / MultiLineString / Polygon / MultiPolygon rows are
 -- returned; points and empty parts are left out. coordinates is the GeoJSON coordinates array as text, [lon, lat].
@@ -5768,59 +5696,6 @@ RETURN
      CROSS APPLY (SELECT REPLACE(REPLACE(REPLACE(REPLACE(c4.v, '|', ','), '(', '['), ')', ']'), ' ', ',') AS v) c6
      WHERE t.gtype IN ('LineString', 'MultiLineString', 'Polygon', 'MultiPolygon')
        AND p.g.STIsEmpty() = 0;
-GO
------------------------------------------------------------------------------------------------------------------------------------------------
---     SELECT dbo.fn_lake_shape_geojson('eba567df-2892-e811-9104-00155d007b12', NULL);   -- Nepisiguit River (NB), full detail
---     SELECT dbo.fn_lake_shape_geojson('7B69A194-BA36-11D8-92E2-080020A0F4C9', 3000);   -- Great Slave Lake, map detail
-IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_shape_geojson' AND xtype = 'FN')
-    DROP FUNCTION dbo.fn_lake_shape_geojson
-GO
--- fn_lake_shape_geojson : the shapes of one water body (dbo.Lake_Shape) as a GeoJSON FeatureCollection, for drawing on a
--- map (Leaflet L.geoJSON). Geometries come from dbo.fn_shape_geojson_parts (shared with dbo.fn_shapes_bbox_geojson).
--- Called by: fishfind-frontend Resources/wfRiverViewer.aspx.cs GetShapeGeoJson (General-tab map, @detail 3000).
--- Returns NULL for an unknown water body, else
---   {"type":"FeatureCollection","guid","lakeName",
---    "features":[{"type":"Feature","properties":{"id","kind"},"geometry":{"type","coordinates"}}]}
--- kind: "line" (Lake_Shape_type 1, river centre line), "outline" (2, water-body polygon), "shape" (other / NULL).
--- geometry.type is LineString / MultiLineString / Polygon / MultiPolygon; other geometry types are left out.
--- @detail: NULL or <= 0 = the shapes as stored. Otherwise each shape is simplified (geography Reduce) with one tolerance
--- for the whole water body, its total line length + perimeter / @detail metres, so the output stays near @detail
--- vertices whatever the size (Great Slave Lake: 233,733 stored -> ~1,400 at 3000, 6 MB -> 64 KB).
--- Reduce can turn a polygon with islands into a GeometryCollection (small islands collapse to points/lines); such a
--- result is split into its parts, one feature each, and the parts of the types above are kept.
--- Coordinates are [lon, lat] (GeoJSON order, which is also the order STAsText writes for geography).
-CREATE FUNCTION dbo.fn_lake_shape_geojson( @lake_id uniqueidentifier, @detail int )
-RETURNS nvarchar(max)
-AS
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM dbo.lake WHERE lake_id = @lake_id)
-        RETURN NULL;
-
-    DECLARE @tol float = NULL;
-    IF @detail > 0
-        SELECT @tol = SUM(s.Lake_Shape_shape.STLength()) / @detail FROM dbo.Lake_Shape s WHERE s.lake_id = @lake_id;
-
-    RETURN (
-        SELECT 'FeatureCollection'               AS [type]
-             , CONVERT(varchar(36), l.lake_id)   AS guid
-             , l.lake_name                       AS lakeName
-             , JSON_QUERY(ISNULL((
-                   SELECT 'Feature'                AS [type]
-                        , s.Lake_Shape_id          AS [properties.id]
-                        , CASE s.Lake_Shape_type WHEN 1 THEN 'line' WHEN 2 THEN 'outline' ELSE 'shape' END AS [properties.kind]
-                        , p.gtype                  AS [geometry.type]
-                        , JSON_QUERY(p.coordinates) AS [geometry.coordinates]
-                     FROM dbo.Lake_Shape s
-                    CROSS APPLY dbo.fn_shape_geojson_parts(CASE WHEN @tol > 0 THEN s.Lake_Shape_shape.Reduce(@tol) ELSE s.Lake_Shape_shape END) p
-                    WHERE s.lake_id = @lake_id
-                    ORDER BY s.Lake_Shape_type, s.Lake_Shape_id, p.part
-                      FOR JSON PATH
-               ), N'[]')) AS features
-          FROM dbo.lake l
-         WHERE l.lake_id = @lake_id
-           FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
-    );
-END
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
 --     SELECT dbo.fn_shapes_bbox_geojson(-114.6, 61.0, -113.8, 61.4, 10, NULL);   -- part of Great Slave Lake at zoom 10

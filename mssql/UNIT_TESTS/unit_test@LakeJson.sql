@@ -4,7 +4,6 @@
 
     dbo.fn_lake_description_json   Description  (LakeEditor.aspx)      lake fields + photos(base64)
     dbo.fn_lake_stats_json         Stats        (LakeState.aspx)       Lake_State per-month rows
-    dbo.fn_lake_maps_json          Maps         (LakeMap.aspx)         lake_map attachments(base64)
     dbo.fn_lake_source_json        Source       (EditLakeLink Type=16) Tributaries side 16
     dbo.fn_lake_mouth_json         Mouth        (EditLakeLink Type=32) Tributaries side 32
     dbo.fn_lake_tributary_json     Tributary    (EditTributary.aspx)   all Tributaries rows
@@ -103,27 +102,6 @@ SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
 IF @ok = 1 PRINT 'TEST 3 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: fn_lake_stats_json returns all 12 months (data + placeholders)';
 ELSE BEGIN DECLARE @d3 varchar(400) = LEFT(ISNULL(@json, '<NULL>'), 380); RAISERROR('TEST 3 FAIL [%dms]: %s', 16, -1, @ElapsedMs, @d3); END
 ROLLBACK TRAN TestLakeJson3
-GO
--- ---------------------------------------------------------------------------- TEST 4: maps + base64
-BEGIN TRAN TestLakeJson4
-    DECLARE @test_name sysname = N'TestLakeJson4 [fn_lake_maps_json] : attachment + base64 round-trip';
-DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @ok int = 0;
-BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
-DECLARE @Lake uniqueidentifier = NEWID();
-INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@Lake, 1, N'UT Maps');
-DECLARE @pic varbinary(max) = 0x255044462D312E34;   -- "%PDF-1.4"
-INSERT INTO dbo.lake_map (lake_map_ownerid, lake_map_pic, lake_map_source, lake_map_author, lake_map_link, lake_map_label, lake_map_kind, lake_map_hash, lake_map_stamp)
-    VALUES (@Lake, @pic, N's', N'a', N'', N'plan.pdf', 2, HASHBYTES('MD5', @pic), '2026-01-01');
-DECLARE @json nvarchar(max) = dbo.fn_lake_maps_json(@Lake);
-DECLARE @b64 varchar(max) = JSON_VALUE(@json, '$.maps[0].pic');
-DECLARE @decoded varbinary(max) = CAST(N'' AS xml).value('xs:base64Binary(sql:variable("@b64"))', 'varbinary(max)');
-IF @json IS NOT NULL AND JSON_VALUE(@json, '$.maps[0].label') = N'plan.pdf' AND @decoded = @pic SET @ok = 1;
-END TRY
-BEGIN CATCH SELECT ERROR_NUMBER() AS ErrorNumber, @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, ERROR_MESSAGE() AS ErrorMessage; END CATCH
-SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
-IF @ok = 1 PRINT 'TEST 4 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: fn_lake_maps_json returns the attachment and its bytes round-trip';
-ELSE RAISERROR('TEST 4 FAIL [%dms]: expected maps[0].label=plan.pdf and matching bytes', 16, -1, @ElapsedMs);
-ROLLBACK TRAN TestLakeJson4
 GO
 -- ---------------------------------------------------------------------------- TEST 5: source (side 16)
 BEGIN TRAN TestLakeJson5

@@ -615,8 +615,10 @@ to MSSQL: env_service. Plan: `efcs-backend/service/env_service/docs/env_service_
 ## MySQL `envmap` (`mysql/envmap/`) — map layers for the map service
 
 A **third** MySQL database, on the same debian-mysql droplet as `envdata` but on its own volume (volume-envmap,
-`/mnt/volume_envmap`): copies of MSSQL `Lake_Shape`, `lake_dam`, `lake_waterfall` (MSSQL envionx stays their master) and
-`lake_map`, which envmap is the master of since 2026-12-03 (written by the envmap service). Same table/column names as MSSQL (case-sensitive on Linux), no foreign keys (no `lake` table).
+`/mnt/volume_envmap`): copies of MSSQL `Lake_Shape`, `lake_dam`, `lake_waterfall` (MSSQL envionx stays their master), and
+`lake_map`, which exists only here (written by the envmap service; a rebuild of envmap must carry it over from the live
+database). Table/column names as in MSSQL (case-sensitive on Linux), no foreign keys (no `lake` table). `sp_MergeLakes`
+(MSSQL) does not move `lake_map` rows when two water bodies are merged.
 
 - **Tablespace first**: every table names the general tablespace `envmap`. Create it once per server with
   `tablespace_droplet.sql` (droplet; header lists the `innodb_directories` / systemd steps and the restart) or
@@ -627,11 +629,11 @@ A **third** MySQL database, on the same debian-mysql droplet as `envdata` but on
   `load/load_envmap.sh` (root; `sql_log_bin = 0`, so the ~3 GB load does not fill the binlog volume).
 - **Read surface** (`script02_Funct.sql`, all return JSON / bytes so tests can assert on them): `fn_shapes_bbox_geojson`
   (map tiles), `fn_lake_shape_geojson`, `fn_barriers_bbox_geojson`, `fn_lake_barriers_json`, `fn_lake_map_list_json`,
-  `fn_lake_map_pic`; helper `fn_shape_length_m`. Ports of the MSSQL readers minus lake names (no `lake` table). Caller:
+  `fn_lake_map_pic`; helper `fn_shape_length_m`. Ported from the MSSQL readers, minus lake names (no `lake` table). Caller:
   the envmap service (`efcs-backend/service/envmap`), which reads only through them.
 - **Write surface** (`script02_Proc.sql`): `sp_lake_map_insert` / `sp_lake_map_update` / `sp_lake_map_delete`, results
   in OUT parameters (`created`/`existing`/`updated`/`duplicate`/`deleted`/`not_found`), dedup per (owner, SHA1(bytes +
-  link)) as MSSQL `sp_add_lake_map`, every call checks the owner. Caller: the envmap service. Tests:
+  link)), every call checks the owner. Caller: the envmap service. Tests:
   `UNIT_TESTS/unit_test@EnvmapWrite.sql` (7).
 - **`bar_deg`** (`lake_dam`, `lake_waterfall`): the map symbol rotation, a copy of MSSQL `fn_lake_barrier_map.bar_deg`
   (MySQL lacks `ShortestLineTo` / `STBoundary`). Refresh it with `load/bar_deg_update.sh` after shapes or barriers change.

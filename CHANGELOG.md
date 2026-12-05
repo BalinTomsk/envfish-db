@@ -2,6 +2,17 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-05: **MSSQL: the water-body map attachments and the one-lake shape reader removed (MySQL envmap has them).**
+  Dropped from the schema scripts: table `lake_map` (and its `merge_table` row), `sp_add_lake_map`, `fn_lake_map_list`,
+  `fn_lake_map_handler`, `fn_lake_maps_json`, `fn_lake_shape_geojson`; `sp_MergeLakes` no longer touches `lake_map`.
+  Kept: `Lake_Shape`, `lake_dam`, `lake_waterfall` (MSSQL stays their master), `fn_shapes_bbox_geojson`,
+  `fn_lake_barriers_json`, `fn_shape_geojson_parts`, `fn_lake_barrier_map`. `envmap/load` no longer exports or loads
+  `lake_map`: a rebuild of envmap must carry that table over from the live database. Open: nothing moves envmap
+  attachments when two water bodies are merged. Tests: `unit_test@LakeMap.sql` deleted, `@LakeShapeJson` replaced by
+  `@ShapeGeoJsonParts` (5), map tests taken out of `@LakeJson` and `@LakeMerge`. Full suite on a database built from
+  these sources: the files touched pass; 9 other files fail the same way on a build of the previous commit.
+  **Applied on CTRL envionx and on production 2026-12-05** (3 `lake_map` rows saved first on each; all 3 production
+  rows were found in envmap by water body and hash).
 - 2026-12-03: **envmap: `fn_lake_map_pic_size` / `fn_lake_map_pic_part`** (`mysql/envmap/script02_Funct.sql`), so the
   envmap service can send a `lake_map` file in parts. One `fn_lake_map_pic` read of a 26.8 MB map (MySqlConnector
   holds a whole row in memory) went over the service's 160 MB cap. Size = `LENGTH(lake_map_pic)`, part =
