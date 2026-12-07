@@ -8,7 +8,8 @@ GO
 
   Fixture notes: every fixture sits in country 'ZZ' (states 'QQ'/'RR') so seed data never matches;
   names carry the token 'utrsr'. Inserting a lake creates its source (16) and mouth (32) Tributaries
-  rows by trigger, so fixtures UPDATE those rows. Lake_Shape type 1 is the river centre line.
+  rows by trigger, so fixtures UPDATE those rows. Lake.line_m is the river centre line in metres
+  (TR_Lake_Shape_line_m sets it from Lake_Shape type 1 on CTRL; production has the column only).
 
   TEST 1  - state alone (lower case)          -> source OR mouth in it, no name needed
   TEST 2  - country alone                     -> every state of it
@@ -20,6 +21,7 @@ GO
   TEST 8  - depth_desc                        -> deepest first, 0 excluded
   TEST 9  - offset + limit                    -> one page, total counts every match, offset echoed
   TEST 10 - unknown sort                      -> name order
+  TEST 11 - line_m without any shape row      -> lengthM and the tie-break (production has no shapes)
 */
 PRINT 'Unit tests for fn_river_search_json (region, type, sort, paging)';
 GO
@@ -357,4 +359,40 @@ ELSE
     print 'TEST 10 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: unknown sort kept name order'
 
 ROLLBACK TRAN RSR_Test10
+GO
+-- ============================================================================
+-- TEST 11: Lake.line_m alone (no Lake_Shape row, as on production) gives lengthM and breaks equal km
+-- ============================================================================
+BEGIN TRAN RSR_Test11
+    declare @test_name sysname = N'RSR_Test11 [fn_river_search_json] : line_m without shapes'
+DECLARE @tStart datetime2, @ElapsedMs int;
+DECLARE @json nvarchar(max);
+DECLARE @A uniqueidentifier = NEWID(), @B uniqueidentifier = NEWID();
+BEGIN TRY  SET NOCOUNT ON;
+SET @tStart = SYSUTCDATETIME();
+
+INSERT INTO dbo.lake (lake_id, locType, lake_name, length)
+VALUES (@A, 2, N'Utrsr11 A River', 7), (@B, 2, N'Utrsr11 B River', 7);
+UPDATE dbo.Tributaries SET Country = 'ZZ', State = 'QQ' WHERE Main_Lake_id IN (@A, @B) AND side = 16;
+UPDATE dbo.lake SET line_m = 6800.4 WHERE lake_id = @A;
+UPDATE dbo.lake SET line_m = 7300.6 WHERE lake_id = @B;
+
+SET @json = dbo.fn_river_search_json(NULL, NULL, NULL, NULL, NULL, 'ZZ', 'QQ', 2, 'length_desc', NULL, NULL);
+
+END TRY
+BEGIN CATCH
+    SELECT ERROR_NUMBER() AS ErrorNumber,    ERROR_SEVERITY() AS ErrorSeverity, ERROR_STATE()   AS ErrorState
+         , @test_name     AS ErrorProcedure, ERROR_LINE()     AS ErrorLine,     ERROR_MESSAGE() AS ErrorMessage
+END CATCH
+SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
+
+IF   ISNULL(JSON_VALUE(@json, '$.total'), '') <> '2'
+  OR JSON_VALUE(@json, '$.items[0].lakeName') <> N'Utrsr11 B River'
+  OR ISNULL(JSON_VALUE(@json, '$.items[0].lengthM'), '') <> '7301'
+  OR ISNULL(JSON_VALUE(@json, '$.items[1].lengthM'), '') <> '6800'
+   RAISERROR ('TEST 11 FAIL [%dms]: lengthM and the tie-break must come from line_m', 16, -1, @ElapsedMs)
+ELSE
+    print 'TEST 11 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: lengthM and tie-break from line_m'
+
+ROLLBACK TRAN RSR_Test11
 GO

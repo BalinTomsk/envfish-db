@@ -898,6 +898,9 @@ CREATE TABLE Lake
     Volume      int,                    -- km^3
     Shoreline   int,                    -- km
     surface     int,                    -- km^2
+    line_m      float,                  -- m: the longest river centre line (Lake_Shape type 1); NULL = none.
+                                        -- CTRL: kept by TR_Lake_Shape_line_m. Production has no shapes and gets the
+                                        -- value from CTRL by script. Read by fn_river_search_json (lengthM).
     CGNDB       varchar(10),            -- national non-GUID id: CGNDB key (Canada, 5 letters, http://www4.rncan.gc.ca/search-place-names/unique) or GNIS feature id (USA)
     CGNDM       varchar(10),            -- secondary CGNDB-style id, edited on Editor/LakeEditor.aspx
     secondary_id uniqueidentifier,      -- secondary GUID (edited under GUID on Editor/LakeEditor.aspx), searchable by SearchLakeList
@@ -977,7 +980,7 @@ SET NOCOUNT ON
 BEGIN
     DELETE FROM Tributaries WHERE lake_id IN (SELECT lake_id FROM DELETED)
     DELETE FROM lake_fish WHERE lake_id IN (SELECT lake_id FROM DELETED)
-    DELETE FROM Lake_Shape WHERE lake_id IN (SELECT lake_id FROM DELETED)
+    -- Lake_Shape (CTRL only) goes by FK_Lake_Shape ON DELETE CASCADE
     DELETE FROM Lake WHERE lake_id IN (SELECT lake_id FROM DELETED)
 END
 GO
@@ -1087,6 +1090,10 @@ GO
 ------------------------------------------------------------------------------
 -- truncate table Lake_Shape
 -- stores lake related shape files
+-- CTRL ONLY (group C, 2026-12-07): Lake_Shape, its indexes, FK and TR_Lake_Shape_line_m, lake_waterfall, lake_dam
+-- and fn_lake_barrier_map exist on CTRL envionx (the import workbench and their master) and MySQL envmap (production's
+-- copy, load/push_envmap.py); production SQL Server has none of them. Code that runs on both servers reaches these
+-- tables only behind IF OBJECT_ID(...) IS NOT NULL + sp_executesql (sp_MergeLakes, us_import/merge_template.sql).
 CREATE TABLE Lake_Shape
 (
     lake_id             uniqueidentifier NOT NULL,
@@ -1112,6 +1119,25 @@ GO
 -- ALTER TABLE Lake_Shape ADD CONSTRAINT PK_Lake_Shape PRIMARY KEY CLUSTERED (lake_id, Lake_Shape_id);
 GO
 ALTER TABLE Lake_Shape add constraint DF_Lake_Shape_Lake_Shape_stamp default(GETUTCDATE()) for Lake_Shape_stamp
+GO
+-- Keeps Lake.line_m (metres, the longest type-1 centre line) for every water body whose shapes a statement touched:
+-- loaders, sp_MergeLakes, merge_template.sql, hand fixes. Writes only rows whose value changes (TR_UPD_Lake then
+-- stamps them). bcp / BULK INSERT skip triggers unless FIRE_TRIGGERS; after such a load, refill line_m by hand.
+CREATE TRIGGER TR_Lake_Shape_line_m ON dbo.Lake_Shape
+AFTER INSERT, UPDATE, DELETE
+AS
+SET NOCOUNT ON
+BEGIN
+    IF EXISTS (SELECT 1 FROM inserted) AND EXISTS (SELECT 1 FROM deleted)
+       AND NOT (UPDATE(lake_id) OR UPDATE(Lake_Shape_shape) OR UPDATE(Lake_Shape_type))
+        RETURN;                                            -- a stamp-only update changes no length
+    UPDATE l SET line_m = m.m
+      FROM dbo.Lake l
+      JOIN (SELECT lake_id FROM inserted UNION SELECT lake_id FROM deleted) c ON c.lake_id = l.lake_id
+     OUTER APPLY (SELECT MAX(s.Lake_Shape_shape.STLength()) AS m FROM dbo.Lake_Shape s
+                   WHERE s.lake_id = l.lake_id AND s.Lake_Shape_type = 1) m
+     WHERE EXISTS (SELECT l.line_m EXCEPT SELECT m.m);    -- changed, NULLs compared as values
+END
 GO
 ------------------------------------------------------------------------------
 ------------------------------------------------------------------------------
@@ -3278,6 +3304,7 @@ GO
 
 -----------------------------------------------------------------------------------------------------------------------------------------------
 -- lake_waterfall / lake_dam : waterfalls and dams, each optionally linked to the water body (dbo.Lake) it sits on.
+-- CTRL ONLY since group C (see Lake_Shape): production SQL Server has neither table; MySQL envmap serves them.
 -- Same shape for both tables. Rows come from two public sources, loaded by chn_import/build_lake_barriers.sql
 -- (outside this repo's build):
 --   * CGNDB named features (NRCan geographical names: concise FALL / DAM) -> name, type, CGNDB key, point
@@ -3292,7 +3319,7 @@ GO
 --                    CHN waterbody polygon), name_near (feature name contains the water body's name and the
 --                    water body is close), manual (editor). Required whenever lake_id is set.
 --   link_distance_m- distance from the point to the linked line/polygon/point, metres.
--- No reader yet; when one is added, go through a function (no direct table access from the apps).
+-- Readers: fn_lake_barrier_map (CTRL, envmap's bar_deg). The apps read envmap (docapi), never these tables.
 IF OBJECT_ID('dbo.lake_waterfall', 'U') IS NULL
 BEGIN
     CREATE TABLE dbo.lake_waterfall

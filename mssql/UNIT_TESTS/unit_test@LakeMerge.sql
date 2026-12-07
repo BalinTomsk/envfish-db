@@ -18,6 +18,8 @@ GO
   TEST 10 - regulations, fish_record, catch_memo, fish_Rule, zone_regulations follow
   TEST 11 - a missing survivor raises an error and leaves the merged row untouched
   TEST 12 - the same id twice raises an error and deletes nothing
+  TEST 13 - line_m: the survivor keeps the larger (no shapes, as on production)
+  TEST 14 - without Lake_Shape / lake_dam / lake_waterfall (production) the merge still runs
 */
 PRINT 'Unit tests for sp_MergeLakes (lake merge keeps the survivor and moves related rows)';
 GO
@@ -292,4 +294,51 @@ IF @err = 0 OR ISNULL(@left, 0) <> 1 OR ISNULL(@fishLeft, 0) <> 1
    RAISERROR ('TEST 12 FAIL [%dms]: merging a row into itself must raise and keep it', 16, -1, @ElapsedMs)
 ELSE print 'TEST 12 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: self merge raised, row and fish kept'
 IF @@TRANCOUNT > 0 ROLLBACK TRAN LMG_Test12
+GO
+-- ============================================================================ TEST 13
+BEGIN TRAN LMG_Test13
+    declare @test_name sysname = N'LMG_Test13 [sp_MergeLakes] : line_m'
+DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @m1 float, @m2 float;
+BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
+DECLARE @To uniqueidentifier = NEWID(), @From uniqueidentifier = NEWID(), @To2 uniqueidentifier = NEWID(), @From2 uniqueidentifier = NEWID();
+INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@To, 2, N'ut-lmg13 Kept River'), (@From, 2, N'ut-lmg13 Dup River'),
+                                                          (@To2, 2, N'ut-lmg13 Kept2 River'), (@From2, 2, N'ut-lmg13 Dup2 River');
+UPDATE dbo.lake SET line_m = 1000 WHERE lake_id = @To;
+UPDATE dbo.lake SET line_m = 2500 WHERE lake_id = @From;
+UPDATE dbo.lake SET line_m = 900  WHERE lake_id = @To2;
+EXEC dbo.sp_MergeLakes @From, @To;
+EXEC dbo.sp_MergeLakes @From2, @To2;
+SET @m1 = (SELECT line_m FROM dbo.lake WHERE lake_id = @To);
+SET @m2 = (SELECT line_m FROM dbo.lake WHERE lake_id = @To2);
+END TRY
+BEGIN CATCH SELECT ERROR_NUMBER() AS ErrorNumber, @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, ERROR_MESSAGE() AS ErrorMessage; END CATCH
+SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
+IF ISNULL(@m1, 0) <> 2500 OR ISNULL(@m2, 0) <> 900
+   RAISERROR ('TEST 13 FAIL [%dms]: the survivor must keep the larger line_m', 16, -1, @ElapsedMs)
+ELSE print 'TEST 13 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: survivor kept the larger line_m'
+ROLLBACK TRAN LMG_Test13
+GO
+-- ============================================================================ TEST 14
+-- Production has no Lake_Shape, lake_dam or lake_waterfall: drop them inside the test's transaction (rolled back).
+BEGIN TRAN LMG_Test14
+    declare @test_name sysname = N'LMG_Test14 [sp_MergeLakes] : no shape / barrier tables'
+DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @gone int, @kept int, @fish int, @err nvarchar(400);
+BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
+DECLARE @To uniqueidentifier = NEWID(), @From uniqueidentifier = NEWID();
+DROP TABLE dbo.Lake_Shape;
+DROP TABLE dbo.lake_dam;
+DROP TABLE dbo.lake_waterfall;
+INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@To, 2, N'ut-lmg14 Kept River'), (@From, 2, N'ut-lmg14 Dup River');
+INSERT INTO dbo.lake_fish (lake_Id, fish_Id, created, probability) SELECT TOP 1 @From, fish_id, SYSUTCDATETIME(), 0 FROM dbo.fish ORDER BY fish_id;
+EXEC dbo.sp_MergeLakes @From, @To;
+SET @gone = (SELECT COUNT(*) FROM dbo.lake WHERE lake_id = @From);
+SET @kept = (SELECT COUNT(*) FROM dbo.lake WHERE lake_id = @To);
+SET @fish = (SELECT COUNT(*) FROM dbo.lake_fish WHERE lake_Id = @To);
+END TRY
+BEGIN CATCH SET @err = ERROR_MESSAGE(); SELECT ERROR_NUMBER() AS ErrorNumber, @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, @err AS ErrorMessage; END CATCH
+SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
+IF @err IS NOT NULL OR ISNULL(@gone, 1) <> 0 OR ISNULL(@kept, 0) <> 1 OR ISNULL(@fish, 0) <> 1
+   RAISERROR ('TEST 14 FAIL [%dms]: merge must run without the shape and barrier tables', 16, -1, @ElapsedMs)
+ELSE print 'TEST 14 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: merge ran without shape / barrier tables'
+IF @@TRANCOUNT > 0 ROLLBACK TRAN LMG_Test14
 GO

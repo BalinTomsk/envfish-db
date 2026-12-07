@@ -2,6 +2,26 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-07: **MSSQL: shapes, dams and waterfalls become CTRL-only objects; `Lake.line_m` for river search (group C).**
+  Production SQL Server keeps no `Lake_Shape` / `lake_dam` / `lake_waterfall` (MySQL envmap is production's copy); CTRL
+  envionx stays their master (CLAUDE.md "CTRL-only objects"). New column `Lake.line_m` (metres of the longest type-1
+  centre line), kept on CTRL by the new trigger `TR_Lake_Shape_line_m`; `fn_river_search_json` reads it for `lengthM`
+  and the length tie-break instead of `Lake_Shape`, which fixes production (empty `Lake_Shape`: `lengthM` was always
+  null). `sp_MergeLakes`: the survivor keeps the larger `line_m`; the shape and barrier statements run behind
+  `OBJECT_ID` + `sp_executesql`, so one definition fits both servers. `TR_DEL_Lake` no longer deletes shapes
+  (`FK_Lake_Shape` cascades). `sp_add_lake_shape` removed (no caller). Tests: `@RiverSearchRank` TEST 11,
+  `@LakeShape` TESTS 3-6 (old TEST 3 of `sp_add_lake_shape` replaced), `@LakeMerge` TESTS 13-14 (14 drops the three
+  tables inside its transaction). `fn_lake_barrier_map` is created through `sp_executesql` only where its tables
+  exist, so `script02_Funct.sql` stays re-runnable on production. Full suite on databases built from these sources and
+  from `324de6c`: the same 35 failures (9 files), 737 vs 731 PASS lines; the new tests run against the old build fail
+  (`line_m` missing; TEST 14 stops on `TR_DEL_Lake` -> `Lake_Shape`, the bug production would hit). **Applied on CTRL envionx 2026-12-07** (definitions saved first and equal to
+  `324de6c`'s; `line_m` filled for 263,505 water bodies with `TR_UPD_Lakes` off for the fill, so no stamps moved; 9
+  sample searches answer exactly as before; a smoke merge in a savepoint moved shape, dam and `line_m`).
+  **Applied on production 2026-12-07** (check-only run first; definitions equal `324de6c`'s; backups of the
+  definitions, `lake_dam` / `lake_waterfall` (bcp) and the `merge_table` rows; production's barrier rows held nothing
+  CTRL lacks; `line_m` filled from CTRL for 263,499 water bodies, all equal; the three tables, `fn_lake_barrier_map`,
+  `sp_add_lake_shape` and two `merge_table` rows dropped; 9 sample searches unchanged apart from `lengthM`; docapi
+  `/river/search` now returns `lengthM` on production).
 - 2026-12-07: **MSSQL: the map readers of shapes, dams and waterfalls removed (MySQL envmap serves them).** Dropped from
   the schema scripts: `fn_lake_barriers_json`, `fn_shapes_bbox_geojson`, `fn_shape_geojson_parts`. `fn_lake_view_json`
   no longer has `waterfalls` / `dams`: docapi 1.47.0 (`/river/description`) and the portals' "Save JSON" add them from
