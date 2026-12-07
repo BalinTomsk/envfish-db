@@ -1644,8 +1644,9 @@ GO
 --   @sort     - 'name' (default): exact name, then name prefix, then the rest, by lake_name.
 --              'length_desc' / 'length_asc' (lake.length, km), 'area_desc' (lake.surface, km2),
 --              'depth_desc' (lake.depth, m): these EXCLUDE water bodies whose value is NULL or 0. lake.length
---              is whole km, so equal km are ordered by the river centre line (Lake_Shape type 1, metres;
+--              is whole km, so equal km are ordered by the river centre line (Lake.line_m, metres;
 --              a water body without one comes last among its equals). Unknown -> 'name'.
+--              (line_m, not Lake_Shape: production has no shapes; CTRL's values reach it by script.)
 --   @offset   - rows skipped (NULL / < 0 -> 0); @limit is clamped to 1..200 (NULL -> 50).
 -- Every supplied criterion must match (AND); NULL/blank criteria are ignored. At least one of name, guid,
 -- cgndb, state_id, mli, country, state is needed, else total 0. The most selective supplied key drives the
@@ -1726,7 +1727,8 @@ BEGIN
                           WHEN 'area_desc'   THEN -l.surface WHEN 'depth_desc' THEN -l.depth
                           ELSE CASE WHEN @name IS NULL OR l.lake_name = @name THEN 0
                                     WHEN LEFT(l.lake_name, LEN(@name)) = @name THEN 1 ELSE 2 END END
-             , 0
+             , CASE @sort WHEN 'length_desc' THEN ISNULL(-l.line_m, 0)       -- equal whole km: the centre line
+                          WHEN 'length_asc'  THEN ISNULL(l.line_m, 1e15) ELSE 0 END
              , l.lake_name
           FROM @cand c JOIN dbo.lake l ON l.lake_id = c.lake_id
          WHERE (@guid  IS NULL OR @guid IN (l.lake_id, l.secondary_id))
@@ -1741,20 +1743,6 @@ BEGIN
            AND (@loc_type IS NULL OR (l.locType & @loc_type) <> 0)
            AND (@sort = 'name' OR CASE @sort WHEN 'area_desc' THEN l.surface WHEN 'depth_desc' THEN l.depth
                                              ELSE l.length END > 0);
-
-    -- Equal whole km: the centre line decides. A separate step, so name/area/depth searches never read Lake_Shape,
-    -- and only for rows that can reach the page: k1 at or before the k1 of its last row (@edge). A country-wide
-    -- ranking has thousands of rows; measuring every line would cost seconds. FORCESEEK: without it the plan
-    -- scans all of Lake_Shape (~50k pages + LOBs, ~5 s on CTRL) whatever @edge leaves.
-    IF @sort IN ('length_desc', 'length_asc')
-    BEGIN
-        DECLARE @edge float = (SELECT k1 FROM @hit ORDER BY k1 OFFSET @offset + @limit - 1 ROWS FETCH NEXT 1 ROWS ONLY);
-        UPDATE h SET k2 = CASE WHEN @sort = 'length_desc' THEN ISNULL(-ln.m, 0) ELSE ISNULL(ln.m, 1e15) END
-          FROM @hit h
-          CROSS APPLY ( SELECT MAX(s.Lake_Shape_shape.STLength()) AS m FROM dbo.Lake_Shape s WITH (FORCESEEK)
-                         WHERE s.lake_id = h.lake_id AND s.Lake_Shape_type = 1 ) ln
-         WHERE @edge IS NULL OR h.k1 <= @edge;
-    END
 
     RETURN (
         SELECT (SELECT COUNT(*) FROM @hit) AS total
@@ -1773,7 +1761,7 @@ BEGIN
                         , v.country         AS country
                         , v.state           AS state
                         , l.length          AS length
-                        , CAST(ROUND(ln.m, 0) AS int) AS lengthM
+                        , CAST(ROUND(l.line_m, 0) AS int) AS lengthM
                         , l.surface         AS area
                         , l.depth           AS depth
                         , JSON_QUERY(ISNULL((SELECT N'[' + STRING_AGG(N'"' + STRING_ESCAPE(w.MLI, 'json') + N'"', N',') WITHIN GROUP (ORDER BY w.MLI) + N']'
@@ -1782,8 +1770,6 @@ BEGIN
                              ORDER BY h.k1, h.k2, h.lake_name, h.lake_id
                             OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY ) p
                      JOIN dbo.lake l ON l.lake_id = p.lake_id
-                     OUTER APPLY (SELECT MAX(s.Lake_Shape_shape.STLength()) AS m FROM dbo.Lake_Shape s
-                                   WHERE s.lake_id = p.lake_id AND s.Lake_Shape_type = 1) ln
                      OUTER APPLY (SELECT TOP 1 vl.country, vl.state FROM dbo.vw_lake vl WHERE vl.lake_id = p.lake_id) v
                     ORDER BY p.k1, p.k2, p.lake_name, p.lake_id
                    FOR JSON PATH, INCLUDE_NULL_VALUES
@@ -5567,7 +5553,10 @@ IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_barrier_map' AND xtype
 GO
 -- fn_lake_barrier_map : the dams (dbo.lake_dam) and waterfalls (dbo.lake_waterfall) of one water body, each with the
 -- angle of the short symbol the map draws for it (dam: a bar, waterfall: a wave).
--- Caller: fishfind-frontend Resources/wfRiverViewer.aspx.cs GetBarrierPoints (river viewer General-tab map).
+-- CTRL ONLY (group C): it reads Lake_Shape / lake_dam / lake_waterfall, which production SQL Server does not have, so it
+-- is created through sp_executesql only where they exist (an inline function binds its tables when created; this
+-- script stays re-runnable on production). Caller: mysql/envmap/load (push_envmap.py, bar_deg_update.sh) -> envmap
+-- bar_deg, which the map reads (wfRiverViewer.aspx.cs GetBarrierPoints, docapi via the envmap service).
 -- Columns: barrier ('dam' / 'waterfall'), id, name, type, lat, lon, kind ('line' / 'outline' / NULL), bar_deg.
 -- bar_deg is the CSS clockwise rotation (0..179) of a horizontal symbol: ACROSS the river centre line (Lake_Shape_type 1,
 -- preferred when the water body has one), ALONG the lake outline (type 2). NULL when the water body has no shape.
@@ -5575,6 +5564,9 @@ GO
 -- seconds per point), turned into planar lon/lat geometry (a polygon into its boundary), and the direction of the ~50 m
 -- piece of that line nearest the point gives the angle; dx is scaled by cos(lat) so it matches the Web Mercator screen.
 -- Tests: UNIT_TESTS/unit_test@LakeBarrierMap.sql.
+IF OBJECT_ID('dbo.lake_dam', 'U') IS NOT NULL AND OBJECT_ID('dbo.lake_waterfall', 'U') IS NOT NULL
+   AND OBJECT_ID('dbo.Lake_Shape', 'U') IS NOT NULL
+EXEC sp_executesql N'
 CREATE FUNCTION dbo.fn_lake_barrier_map( @lake_id uniqueidentifier )
 RETURNS TABLE
 AS RETURN
@@ -5587,19 +5579,19 @@ AS RETURN
          , d.lon
          , s.kind
          , CASE WHEN v.dx IS NULL OR (ABS(v.dx) < 1e-12 AND ABS(v.dy) < 1e-12) THEN NULL
-                ELSE ((CAST(ROUND(-(DEGREES(ATN2(v.dy, v.dx)) + CASE s.kind WHEN 'line' THEN 90 ELSE 0 END), 0) AS int) % 180) + 180) % 180
+                ELSE ((CAST(ROUND(-(DEGREES(ATN2(v.dy, v.dx)) + CASE s.kind WHEN ''line'' THEN 90 ELSE 0 END), 0) AS int) % 180) + 180) % 180
             END AS bar_deg
-      FROM (SELECT 'dam' AS barrier, lake_dam_id AS id, lake_dam_name AS name, lake_dam_type AS type, lat, lon, lake_id
+      FROM (SELECT ''dam'' AS barrier, lake_dam_id AS id, lake_dam_name AS name, lake_dam_type AS type, lat, lon, lake_id
               FROM dbo.lake_dam WHERE lake_id = @lake_id
             UNION ALL
-            SELECT 'waterfall', lake_waterfall_id, lake_waterfall_name, lake_waterfall_type, lat, lon, lake_id
+            SELECT ''waterfall'', lake_waterfall_id, lake_waterfall_name, lake_waterfall_type, lat, lon, lake_id
               FROM dbo.lake_waterfall WHERE lake_id = @lake_id) d
      CROSS APPLY (SELECT geography::Point(d.lat, d.lon, 4326) AS gp) p
      OUTER APPLY (
-        SELECT TOP 1 CASE ls.Lake_Shape_type WHEN 1 THEN 'line' ELSE 'outline' END AS kind, ls.Lake_Shape_shape AS shp
+        SELECT TOP 1 CASE ls.Lake_Shape_type WHEN 1 THEN ''line'' ELSE ''outline'' END AS kind, ls.Lake_Shape_shape AS shp
           FROM dbo.Lake_Shape ls
          WHERE ls.lake_id = d.lake_id AND ls.Lake_Shape_type IN (1, 2)
-           AND ls.Lake_Shape_shape.STGeometryType() IN ('LineString', 'MultiLineString', 'Polygon', 'MultiPolygon')
+           AND ls.Lake_Shape_shape.STGeometryType() IN (''LineString'', ''MultiLineString'', ''Polygon'', ''MultiPolygon'')
          ORDER BY ls.Lake_Shape_type, ls.Lake_Shape_shape.STDistance(p.gp)
      ) s
      OUTER APPLY (SELECT s.shp.STIntersection(p.gp.STBuffer(1000)) AS clip) cl
@@ -5617,6 +5609,7 @@ AS RETURN
      OUTER APPLY (SELECT (sg.seg.STEndPoint().STX - sg.seg.STStartPoint().STX) * COS(RADIANS(d.lat)) AS dx
                        , sg.seg.STEndPoint().STY - sg.seg.STStartPoint().STY AS dy) v
 );
+';
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
 --     SELECT dbo.fn_lake_fishing_json('a55caadf-2892-e811-9104-00155d007b12');

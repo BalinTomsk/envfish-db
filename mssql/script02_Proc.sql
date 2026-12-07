@@ -857,7 +857,10 @@ GO
 --   lake_fish     : species the survivor lacks (same fish + probability) are inserted, so TR_insLakes_Fish raises IsFish
 --                   and adds fish_location for its stations; a shared one keeps the survivor's row; lake_bytefish follows
 --   Lake_State    : a month the survivor has keeps its values and fills NULLs; other months move
+--   Lake.line_m   : the larger of the two (on CTRL TR_Lake_Shape_line_m then sets it from the merged shapes)
 --   Lake_Shape    : a shape type the survivor has is united with the merged row's; a type it lacks is moved
+--                   (CTRL only: Lake_Shape, lake_waterfall and lake_dam are reached behind OBJECT_ID, so the same
+--                   procedure runs on production, which has none of them)
 --   other tables  : WaterStation, spot, fish_spot, user_spot, catch_memo, catch_pending_fish, zone_regulations,
 --                   regulations, fish_record, fish_Rule, lake_image, lake_waterfall, lake_dam (duplicates of
 --                   a survivor row are dropped where a unique key would refuse them)
@@ -934,6 +937,7 @@ BEGIN TRY
         , original_name    = COALESCE(NULLIF(t.original_name, N''), s.original_name)
         , state_id         = COALESCE(NULLIF(t.state_id, ''), s.state_id)
         , secondary_id     = COALESCE(t.secondary_id, @fromLake)
+        , line_m           = CASE WHEN s.line_m > ISNULL(t.line_m, 0) THEN s.line_m ELSE t.line_m END
     FROM dbo.lake t JOIN dbo.lake s ON s.lake_id = @fromLake
     WHERE t.lake_id = @toLake;
 
@@ -1046,7 +1050,10 @@ BEGIN TRY
      WHERE s.Lake_id = @fromLake AND EXISTS (SELECT 1 FROM dbo.Lake_State t WHERE t.Lake_id = @toLake AND t.month = s.month);
     UPDATE dbo.Lake_State SET Lake_id = @toLake WHERE Lake_id = @fromLake;
 
-    -- 6. shapes: unite a type the survivor has (into its first shape of that type), move the others
+    -- 6. shapes (CTRL only): unite a type the survivor has (into its first shape of that type), move the others.
+    --    Dynamic SQL, so the procedure compiles and runs where the table does not exist (production).
+    IF OBJECT_ID('dbo.Lake_Shape', 'U') IS NOT NULL
+        EXEC sp_executesql N'
     UPDATE k SET Lake_Shape_shape = k.Lake_Shape_shape.STUnion(u.shape), Lake_Shape_stamp = SYSUTCDATETIME()
     FROM dbo.Lake_Shape k
     JOIN (SELECT ISNULL(Lake_Shape_type, -1) AS typ, geography::UnionAggregate(Lake_Shape_shape) AS shape
@@ -1059,7 +1066,8 @@ BEGIN TRY
      WHERE s.lake_id = @fromLake
        AND EXISTS (SELECT 1 FROM dbo.Lake_Shape k WHERE k.lake_id = @toLake
                                                     AND ISNULL(k.Lake_Shape_type, -1) = ISNULL(s.Lake_Shape_type, -1));
-    UPDATE dbo.Lake_Shape SET lake_id = @toLake WHERE lake_id = @fromLake;
+    UPDATE dbo.Lake_Shape SET lake_id = @toLake WHERE lake_id = @fromLake;'
+            , N'@fromLake uniqueidentifier, @toLake uniqueidentifier', @fromLake, @toLake;
 
     -- 7. everything else that points at the merged row
     UPDATE dbo.WaterStation       SET lakeid = @toLake                     WHERE lakeid = @fromLake;
@@ -1071,8 +1079,12 @@ BEGIN TRY
     UPDATE dbo.zone_regulations   SET lake_id = @toLake                    WHERE lake_id = @fromLake;
     UPDATE dbo.fish_Rule          SET lake_id = @toLake                    WHERE lake_id = @fromLake;
     UPDATE dbo.lake_image         SET lake_image_ownerid = @toLake         WHERE lake_image_ownerid = @fromLake;
-    UPDATE dbo.lake_waterfall SET lake_id = @toLake, lake_waterfall_stamp = GETUTCDATE() WHERE lake_id = @fromLake;
-    UPDATE dbo.lake_dam       SET lake_id = @toLake, lake_dam_stamp = GETUTCDATE()       WHERE lake_id = @fromLake;
+    IF OBJECT_ID('dbo.lake_waterfall', 'U') IS NOT NULL      -- CTRL only, as the shapes
+        EXEC sp_executesql N'UPDATE dbo.lake_waterfall SET lake_id = @toLake, lake_waterfall_stamp = GETUTCDATE() WHERE lake_id = @fromLake;'
+                         , N'@fromLake uniqueidentifier, @toLake uniqueidentifier', @fromLake, @toLake;
+    IF OBJECT_ID('dbo.lake_dam', 'U') IS NOT NULL
+        EXEC sp_executesql N'UPDATE dbo.lake_dam SET lake_id = @toLake, lake_dam_stamp = GETUTCDATE() WHERE lake_id = @fromLake;'
+                         , N'@fromLake uniqueidentifier, @toLake uniqueidentifier', @fromLake, @toLake;
     -- unique keys that include the lake: drop the merged row's duplicates of a survivor row, move the rest
     DELETE r FROM dbo.fish_record r
      WHERE r.lake_id = @fromLake
@@ -1727,37 +1739,7 @@ END CATCH;
 GO
 ------------------------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'sp_add_lake_shape' AND xtype = 'P')
-    DROP PROCEDURE dbo.sp_add_lake_shape
-GO
-CREATE PROCEDURE sp_add_lake_shape @lake_id uniqueidentifier, @sourceLat float, @sourceLon float, @mouthLat float, @mouthLon float, @state char(2), @location nvarchar(255), @shape nvarchar(max), @num int
-WITH EXEC AS CALLER
-AS
-BEGIN TRY  
-  BEGIN TRANSACTION;  
-  SET NOCOUNT ON;
-  UPDATE Tributaries SET lat = @sourceLat, lon = @sourceLon, [State]=@state, Country='CA' WHERE ( lat IS NULL OR lon IS NULL ) AND side IN (16, 32) AND Lake_id = @lake_id AND Lake_id = Main_Lake_id
-  SET @location = RTRIM(@location)
-
-  IF LEN(@location) > 1
-      UPDATE Tributaries SET [location] = @location WHERE [location] IS NULL AND side IN (16, 32) AND Lake_id = @lake_id AND Lake_id = Main_Lake_id
-
-  IF DATALENGTH(@shape) > 1 AND @num > 2
-  BEGIN
-    -- a repeated call with the same line adds nothing
-    insert into Lake_Shape (lake_id, Lake_Shape_stamp, Lake_Shape_shape)
-        SELECT lake_id, getdate(), Lake_Shape_shape
-            FROM (SELECT @lake_id AS lake_id, geography::STGeomFromText( 'LINESTRING('+ @shape + ')' , 4326) AS Lake_Shape_shape)x
-            WHERE NOT EXISTS (SELECT 1 FROM Lake_Shape s WHERE s.lake_id = x.lake_id AND s.Lake_Shape_shape.STEquals(x.Lake_Shape_shape) = 1)
-  END
-  COMMIT TRANSACTION;
-END TRY
-BEGIN CATCH
-    IF @@TRANCOUNT > 0  
-        ROLLBACK TRANSACTION;  
-    declare @ErrorMessage sysname = ERROR_MESSAGE(), @ErrorSeverity int = ERROR_SEVERITY(), @ErrorState int = ERROR_STATE();
-    SELECT ERROR_NUMBER()    AS ErrorNumber,    @ErrorSeverity, @ErrorState, ERROR_PROCEDURE() AS ErrorProcedure, ERROR_LINE() AS ErrorLine,  @ErrorMessage;
-    RAISERROR(@ErrorMessage, @ErrorSeverity, @ErrorState);
-END CATCH;     
+    DROP PROCEDURE dbo.sp_add_lake_shape            -- removed (group C, 2026-12-07): no caller
 GO
 -------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'spAddFish' AND type = 'P')

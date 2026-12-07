@@ -243,6 +243,21 @@ SELECT SUM(CASE WHEN isFish=1 AND hasRows=0 THEN 1 ELSE 0 END) AS isFish1_noRows
        SUM(CASE WHEN noFish=1 AND hasRows=1 THEN 1 ELSE 0 END) AS noFish1_hasRows FROM q;
 ```
 
+## CTRL-only objects (group C, 2026-12-07)
+
+CTRL `envionx` is the import workbench and the master of the map data; production SQL Server does not have these
+(MySQL envmap is production's copy, `mysql/envmap/load/push_envmap.py`):
+
+- tables `Lake_Shape` (+ `IDX_Lake_Shape`, `SIDX_Lake_Shape`, `FK_Lake_Shape`, `TR_Lake_Shape_line_m`), `lake_waterfall`,
+  `lake_dam` (+ their FKs and `merge_table` rows); function `fn_lake_barrier_map`.
+- Code that runs on **both** servers reaches them only behind `IF OBJECT_ID('dbo.X', 'U') IS NOT NULL` + `sp_executesql`
+  (`sp_MergeLakes`; outside this repo `us_import/merge_template.sql`), so one definition fits both. Never reference them
+  directly in an object production has. `unit_test@LakeMerge` TEST 14 drops them inside its transaction to prove it.
+- `Lake.line_m` (metres of the longest type-1 centre line) is the one shape fact production needs (`fn_river_search_json`'s
+  `lengthM` and length tie-break). On CTRL `TR_Lake_Shape_line_m` keeps it; production gets CTRL's values from
+  `us_import/gen_line_m.py` (`ADMIN_WRITE_lake_line_m.sql`), run after shape loads and merges.
+- Shape and barrier load scripts (`lake_shapes_*`, `lake_waterfall_dam_*`, CGN shapes) refuse a database without the tables.
+
 ## Running the database unit tests
 
 1. `cd mssql\UNIT_TESTS`
@@ -615,7 +630,8 @@ to MSSQL: env_service. Plan: `efcs-backend/service/env_service/docs/env_service_
 ## MySQL `envmap` (`mysql/envmap/`) — map layers for the map service
 
 A **third** MySQL database, on the same debian-mysql droplet as `envdata` but on its own volume (volume-envmap,
-`/mnt/volume_envmap`): copies of MSSQL `Lake_Shape`, `lake_dam`, `lake_waterfall` (MSSQL envionx stays their master), and
+`/mnt/volume_envmap`): copies of MSSQL `Lake_Shape`, `lake_dam`, `lake_waterfall` (CTRL envionx stays their master; see
+"CTRL-only objects" below), and
 `lake_map`, which exists only here (written by the envmap service; a rebuild of envmap must carry it over from the live
 database). Table/column names as in MSSQL (case-sensitive on Linux), no foreign keys (no `lake` table). `sp_MergeLakes`
 (MSSQL) does not move `lake_map` rows when two water bodies are merged.
