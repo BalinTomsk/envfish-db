@@ -633,7 +633,7 @@ database). Table/column names as in MSSQL (case-sensitive on Linux), no foreign 
   updates and deletes shapes, dams and waterfalls, `bar_deg` included, with the binary log on; never touches `lake_map`.
 - **Read surface** (`script02_Funct.sql`, all return JSON / bytes so tests can assert on them): `fn_shapes_bbox_geojson`
   (map tiles), `fn_lake_shape_geojson`, `fn_barriers_bbox_geojson`, `fn_lake_barriers_json`, `fn_lake_map_list_json`,
-  `fn_lake_map_pic`; helper `fn_shape_length_m`. Ported from the MSSQL readers, minus lake names (no `lake` table). Caller:
+  `fn_lake_map_pic`; helper `fn_shape_length_m`. Ported from the MSSQL readers, minus lake names (no `lake` table); those MSSQL readers are removed (2026-12-05/07). Caller:
   the envmap service (`efcs-backend/service/envmap`), which reads only through them.
 - **Write surface** (`script02_Proc.sql`): `sp_lake_map_insert` / `sp_lake_map_update` / `sp_lake_map_delete`, results
   in OUT parameters (`created`/`existing`/`updated`/`duplicate`/`deleted`/`not_found`), dedup per (owner, SHA1(bytes +
