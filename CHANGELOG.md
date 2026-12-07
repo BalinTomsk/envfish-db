@@ -2,6 +2,15 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-07: **MSSQL: the map readers of shapes, dams and waterfalls removed (MySQL envmap serves them).** Dropped from
+  the schema scripts: `fn_lake_barriers_json`, `fn_shapes_bbox_geojson`, `fn_shape_geojson_parts`. `fn_lake_view_json`
+  no longer has `waterfalls` / `dams`: docapi 1.47.0 (`/river/description`) and the portals' "Save JSON" add them from
+  envmap. Kept: tables `Lake_Shape`, `lake_dam`, `lake_waterfall` (MSSQL stays their master), `fn_lake_barrier_map`
+  (`bar_deg` for the envmap loaders) and `SIDX_Lake_Shape` (distance searches in the `us_import` scripts). Tests:
+  `unit_test@LakeBarriersJson`, `@ShapesBboxJson` and `@ShapeGeoJsonParts` deleted; `@LakeJson` TEST 19 now checks that
+  the view has no barrier arrays. Full suite on databases built from these sources and from the previous commit: the same
+  35 failures (9 files). **Applied on CTRL envionx and on production 2026-12-07** (definitions saved first; on each, 25
+  sample views equal to the old answer minus the arrays).
 - 2026-12-05: **MSSQL: `dbo.fn_lake_names_json`** (new): name and type of the water bodies in a JSON array of GUIDs, for
   docapi 1.47.0, whose map layers come from MySQL envmap (no lake table). Test: `unit_test@LakeNamesJson` (3), passed
   against a minimal `dbo.Lake` in `tempdb` and on CTRL envionx. **Applied on CTRL envionx 2026-12-05** (2,000 real

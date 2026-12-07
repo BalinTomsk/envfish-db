@@ -1093,7 +1093,7 @@ CREATE TABLE Lake_Shape
     Lake_Shape_id       int not null identity,
     Lake_Shape_shape    geography NOT NULL,
     Lake_Shape_type     int,                       -- NULL legacy (sp_add_lake_shape line), 1 river centre line, 2 water-body outline
-                                                   -- (1/2 loaded from the Canadian Hydrospatial Network; read by fn_shapes_bbox_geojson)
+                                                   -- (1/2 loaded from the Canadian Hydrospatial Network; copied to MySQL envmap, which serves the maps)
     Lake_Shape_stamp    datetime2 NOT NULL,
     CONSTRAINT PK_Lake_Shape PRIMARY KEY CLUSTERED (Lake_id, Lake_Shape_id)
 );
@@ -1101,7 +1101,8 @@ GO
 
 CREATE NONCLUSTERED INDEX IDX_Lake_Shape ON  Lake_Shape (lake_id);
 GO
--- Spatial index for map tiles: dbo.fn_shapes_bbox_geojson finds the shapes crossing a bounding box with STIntersects.
+-- Spatial index for distance searches across all water bodies (us_import mouth_gap_ca.sql, build_mouth_loops.sql,
+-- merge_list.py). The map reads (shapes in a box) moved to MySQL envmap.
 -- Like every index that needs them, writes to Lake_Shape then require SET QUOTED_IDENTIFIER / ANSI_NULLS ON
 -- (sqlcmd -I; ADO.NET and JDBC set them by default).
 CREATE SPATIAL INDEX SIDX_Lake_Shape ON Lake_Shape (Lake_Shape_shape) USING GEOGRAPHY_AUTO_GRID;
