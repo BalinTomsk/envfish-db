@@ -396,14 +396,9 @@ DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @ok int = 0;
 BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
 DECLARE @Lake uniqueidentifier = NEWID(), @Bare uniqueidentifier = NEWID();
 INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@Lake, 2, N'UT View Barriers River'), (@Bare, 2, N'UT View Bare River');
-INSERT INTO dbo.lake_waterfall (lake_waterfall_id, lake_id, lake_waterfall_name, lake_waterfall_type, lat, lon, province, link_method)
-    VALUES (NEWID(), @Lake, N'UT Grand Falls', N'Falls', 48.93, -55.66, 'NL', 'chn_network');
-INSERT INTO dbo.lake_dam (lake_dam_id, lake_id, lake_dam_name, lake_dam_type, lat, lon, province, link_method)
-    VALUES (NEWID(), @Lake, N'UT Dam A', N'Dam', 48.90, -55.70, 'NL', 'chn_polygon'),
-           (NEWID(), @Lake, NULL, NULL, 48.80, -55.80, 'NL', 'chn_network');
 DECLARE @json nvarchar(max) = dbo.fn_lake_view_json(@Lake);
 DECLARE @bareJson nvarchar(max) = dbo.fn_lake_view_json(@Bare);
--- the arrays come from MySQL envmap (docapi 1.47.0, the portals' "Save JSON"), even for a water body that has barriers here
+-- the arrays come from MySQL envmap (docapi 1.47.0, the portals' "Save JSON"); SQL Server has no barrier tables (group D)
 IF ISJSON(@json) = 1 AND ISJSON(@bareJson) = 1
    AND JSON_VALUE(@json, '$.lakeName') = N'UT View Barriers River'
    AND NOT EXISTS (SELECT 1 FROM OPENJSON(@json) WHERE [key] IN ('waterfalls', 'dams'))

@@ -2,6 +2,25 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-07: **Shapes, dams and waterfalls live on MySQL envmap only (group D).** SQL Server sources no longer create
+  `Lake_Shape` (indexes, `FK_Lake_Shape`, `TR_Lake_Shape_line_m`), `lake_waterfall`, `lake_dam` (FKs, `merge_table`
+  rows) or `fn_lake_barrier_map`; `script02_Funct.sql` drops the function where it exists. `sp_MergeLakes` lost its shape
+  step and barrier statements; its header names the envmap half, `CALL sp_merge_lakes(from, to, @r)`. `Lake.line_m`
+  stays, filled from envmap by `us_import/gen_line_m.py`. envmap: `fn_shape_length_m` accepts MySQL's `GEOMCOLLECTION`
+  (11 shapes had `len_m` 0, Salt River among them); new `sp_merge_lakes` (shapes united / moved, dams, waterfalls,
+  `lake_map`), tests EnvmapRead 15, EnvmapWrite 8-9 (31 pass in MySQL 8.0). `load/barrier_angle.py` computes `bar_deg`
+  (a port of `fn_lake_barrier_map`: 26,046 of 26,257 identical, 205 off by 1 degree, 6 by 3-19). Retired:
+  `load/export_envionx.sh`, `load_envmap.sh`, `load_envmap.sql`, `bar_deg_update.sh`, `push_envmap.py`
+  (the CTRL tables it compared are gone).
+  Tests: `@LakeShape`, `@LakeBarrierMap`, `@LakeWaterfallDam` deleted; `@LakeMerge` TEST 3, 4, 14 removed;
+  `@RiverSearchRank` TEST 6 and `@LakeJson` TEST 19 no longer write the tables. Full suite on databases built from these
+  sources and from `fd96d63`: the same 35 failures; 713 vs 737 PASS lines, the 24 of the removed tests. Re-running
+  the new `script02_*` over a `fd96d63` build drops `fn_lake_barrier_map` and a smoke merge runs. **Applied on the
+  droplet 2026-12-07** (envmap part only: `fn_shape_length_m`, `sp_merge_lakes`; replica checked). **Applied on CTRL
+  envionx 2026-12-07** (envmap compared value-exact first; check-only run, then commit: tables, function, trigger and two
+  `merge_table` rows dropped, new `sp_MergeLakes` / `TR_DEL_Lake`; 9 sample searches and every `line_m` unchanged; then
+  `line_m` from envmap for 263,505 water bodies, no stamps moved). Production: applied 2026-12-07 16:50 (branch `sp_MergeLakes` / `TR_DEL_Lake`, `line_m` from envmap
+  for 263,499 water bodies, no stamps moved, 9 sample searches unchanged).
 - 2026-12-07: **MSSQL: shapes, dams and waterfalls become CTRL-only objects; `Lake.line_m` for river search (group C).**
   Production SQL Server keeps no `Lake_Shape` / `lake_dam` / `lake_waterfall` (MySQL envmap is production's copy); CTRL
   envionx stays their master (CLAUDE.md "CTRL-only objects"). New column `Lake.line_m` (metres of the longest type-1

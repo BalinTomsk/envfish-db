@@ -34,7 +34,7 @@ END //
 
 -- ------------------------------------------------------------------------------------------------------------
 -- sp_lake_shape_index_fill: rebuilds Lake_Shape_index from Lake_Shape - for one water body (p_lake_id), or for all
---   (NULL). Caller: load/load_envmap.sh after a bulk load into an empty database, by hand if the cache is ever found
+--   (NULL). Caller: after a bulk load into an empty database (formerly load/load_envmap.sh), by hand if the cache is ever found
 --   out of step (drift check: SELECT COUNT(*) FROM Lake_Shape vs Lake_Shape_index), and unit_test@EnvmapRead.sql.
 --   DELETE + INSERT (not TRUNCATE) so a caller's transaction can roll it back.
 -- ------------------------------------------------------------------------------------------------------------
@@ -47,6 +47,83 @@ BEGIN
            ST_Envelope(ST_SRID(Lake_Shape_shape, 0))
       FROM Lake_Shape
      WHERE p_lake_id IS NULL OR lake_id = p_lake_id;
+END //
+
+-- ------------------------------------------------------------------------------------------------------------
+-- sp_merge_lakes: envmap's half of a water-body merge (MSSQL dbo.sp_MergeLakes merges p_from into p_to). Since group D
+--   (2026-12-07) envmap is the only home of shapes, dams, waterfalls and map files, so the merge has to happen here too.
+--   Lake_Shape      a type (NULL counts as a type) the survivor already has: each of the merged row's shapes of that
+--                   type is united (ST_Union, geodesic on SRID 4326) into the survivor's first shape of the type (lowest
+--                   id, stamp now) and deleted. Types the survivor lacks move, every shape, stamp kept. These are the rules
+--                   of the former sp_MergeLakes step 6.
+--   lake_dam, lake_waterfall   move, stamp now. bar_deg is kept: it is recomputed when the barriers are next loaded.
+--   lake_map        a file the survivor already has (same hash) is dropped, the others move (UK_lake_map).
+--   Re-running it finds nothing to do. Ids are compared lower-case. p_from = p_to or a NULL id is refused (45000).
+--   p_result: {"shapesUnited", "shapesMoved", "dams", "waterfalls", "mapsMoved", "mapsDropped"}.
+--   Callers: the merge run's generated MySQL script (us_import), the merge_table catch-up for merges made in the
+--   production editor. Tests: unit_test@EnvmapWrite.sql 8-9.
+-- ------------------------------------------------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS sp_merge_lakes //
+CREATE PROCEDURE sp_merge_lakes(
+    IN  p_from   CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_to     CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    OUT p_result JSON)
+BEGIN
+    DECLARE v_id INT DEFAULT 0;
+    DECLARE v_next INT;
+    DECLARE v_keep INT;
+    DECLARE v_g GEOMETRY;
+    DECLARE v_united INT DEFAULT 0;
+    DECLARE v_moved INT DEFAULT 0;
+    DECLARE v_dams INT DEFAULT 0;
+    DECLARE v_falls INT DEFAULT 0;
+    DECLARE v_maps INT DEFAULT 0;
+    DECLARE v_dropped INT DEFAULT 0;
+    SET p_result = NULL;
+    IF p_from IS NULL OR p_to IS NULL OR LOWER(p_from) = LOWER(p_to) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'sp_merge_lakes: two different water-body ids are required';
+    END IF;
+    SET p_from = LOWER(p_from), p_to = LOWER(p_to);
+
+    -- shapes of a type the survivor has, one at a time, lowest id first (the survivor's types do not change here)
+    unite: LOOP
+        SET v_next = NULL;
+        SELECT MIN(f.Lake_Shape_id) INTO v_next
+          FROM Lake_Shape f
+         WHERE f.lake_id = p_from AND f.Lake_Shape_id > v_id
+           AND EXISTS (SELECT 1 FROM Lake_Shape k WHERE k.lake_id = p_to
+                                                    AND COALESCE(k.Lake_Shape_type, -1) = COALESCE(f.Lake_Shape_type, -1));
+        IF v_next IS NULL THEN
+            LEAVE unite;
+        END IF;
+        SET v_id = v_next;
+        SELECT f.Lake_Shape_shape,
+               (SELECT MIN(k.Lake_Shape_id) FROM Lake_Shape k
+                 WHERE k.lake_id = p_to AND COALESCE(k.Lake_Shape_type, -1) = COALESCE(f.Lake_Shape_type, -1))
+          INTO v_g, v_keep
+          FROM Lake_Shape f WHERE f.Lake_Shape_id = v_id;
+        UPDATE Lake_Shape SET Lake_Shape_shape = ST_Union(Lake_Shape_shape, v_g), Lake_Shape_stamp = UTC_TIMESTAMP(6)
+         WHERE Lake_Shape_id = v_keep;
+        DELETE FROM Lake_Shape WHERE Lake_Shape_id = v_id;
+        SET v_united = v_united + 1;
+    END LOOP;
+    UPDATE Lake_Shape SET lake_id = p_to WHERE lake_id = p_from;
+    SET v_moved = ROW_COUNT();
+
+    UPDATE lake_dam SET lake_id = p_to, lake_dam_stamp = UTC_TIMESTAMP(6) WHERE lake_id = p_from;
+    SET v_dams = ROW_COUNT();
+    UPDATE lake_waterfall SET lake_id = p_to, lake_waterfall_stamp = UTC_TIMESTAMP(6) WHERE lake_id = p_from;
+    SET v_falls = ROW_COUNT();
+
+    DELETE m FROM lake_map m
+      JOIN lake_map k ON k.lake_map_ownerid = p_to AND k.lake_map_hash = m.lake_map_hash
+     WHERE m.lake_map_ownerid = p_from;
+    SET v_dropped = ROW_COUNT();
+    UPDATE lake_map SET lake_map_ownerid = p_to WHERE lake_map_ownerid = p_from;
+    SET v_maps = ROW_COUNT();
+
+    SET p_result = JSON_OBJECT('shapesUnited', v_united, 'shapesMoved', v_moved, 'dams', v_dams, 'waterfalls', v_falls,
+                               'mapsMoved', v_maps, 'mapsDropped', v_dropped);
 END //
 
 -- ------------------------------------------------------------------------------------------------------------

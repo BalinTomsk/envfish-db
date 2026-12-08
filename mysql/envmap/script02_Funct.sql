@@ -27,6 +27,8 @@ DELIMITER //
 --   the parts of a multi-geometry / collection; points count 0. The size measure of fn_shapes_bbox_geojson (shapes
 --   shorter than 2 screen pixels are left out, longest first) and of fn_lake_shape_geojson's @detail tolerance.
 --   Same measure as MSSQL geography STLength(), except that holes are not added to a polygon's perimeter.
+--   ST_GeometryType names a collection GEOMCOLLECTION (MySQL 8); GEOMETRYCOLLECTION is kept as well. Until 2026-12-07
+--   only the second was checked, so 11 collections (a line plus a stray point) had length 0 in Lake_Shape_index.
 -- ------------------------------------------------------------------------------------------------------------
 DROP FUNCTION IF EXISTS fn_shape_length_m //
 CREATE FUNCTION fn_shape_length_m(p_g GEOMETRY)
@@ -46,7 +48,7 @@ BEGIN
         RETURN ST_Length(p_g);
     ELSEIF v_type = 'POLYGON' THEN
         RETURN ST_Length(ST_ExteriorRing(p_g));
-    ELSEIF v_type IN ('MULTIPOLYGON', 'GEOMETRYCOLLECTION') THEN
+    ELSEIF v_type IN ('MULTIPOLYGON', 'GEOMCOLLECTION', 'GEOMETRYCOLLECTION') THEN
         SET v_n = ST_NumGeometries(p_g);
         WHILE v_i <= v_n DO
             SET v_part = ST_GeometryN(p_g, v_i);

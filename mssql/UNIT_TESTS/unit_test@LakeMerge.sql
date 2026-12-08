@@ -4,12 +4,13 @@ GO
   Unit tests: dbo.sp_MergeLakes @fromLake, @toLake -- merges a duplicate water body (@fromLake, deleted) into the
   survivor (@toLake). Called by hand (envfish-db/tools/lakeeditor.sql) and by one-off merge scripts.
   Rule: the survivor's own values win; the merged row only fills what the survivor lacks, and everything that
-  points at the merged row (fish, shapes, states, links, regulations, records, memos) follows the survivor.
+  points at the merged row (fish, states, links, regulations, records, memos) follows the survivor.
+  Shapes, dams, waterfalls and map files are on MySQL envmap (group D): sp_merge_lakes there, tested by
+  mysql/envmap/UNIT_TESTS/unit_test@EnvmapWrite.sql TEST 8-9. Former TEST 3, 4 (shapes) and 14 (no shape tables)
+  were removed with the tables; the numbers are kept so logs compare.
 
   TEST  1 - the survivor keeps its own lake fields, the merged row fills only the empty ones
   TEST  2 - the merged row's state_id, geom and alt_name fill gaps; its GUID becomes secondary_id
-  TEST  3 - a shape type the survivor lacks is moved, not deleted
-  TEST  4 - a shape type both rows have is united into the survivor's shape
   TEST  5 - Lake_State months move; a shared month keeps the survivor's values and fills NULLs
   TEST  6 - lake_fish: new species move, a shared one keeps the survivor's row; IsFish; bytefish
   TEST  7 - own points: the survivor keeps its lat/lon; an empty city is filled from the same side
@@ -18,8 +19,7 @@ GO
   TEST 10 - regulations, fish_record, catch_memo, fish_Rule, zone_regulations follow
   TEST 11 - a missing survivor raises an error and leaves the merged row untouched
   TEST 12 - the same id twice raises an error and deletes nothing
-  TEST 13 - line_m: the survivor keeps the larger (no shapes, as on production)
-  TEST 14 - without Lake_Shape / lake_dam / lake_waterfall (production) the merge still runs
+  TEST 13 - line_m: the survivor keeps the larger
 */
 PRINT 'Unit tests for sp_MergeLakes (lake merge keeps the survivor and moves related rows)';
 GO
@@ -63,47 +63,6 @@ IF ISNULL(@sid, '') <> 'UTLMG2' OR @sec IS NULL OR @sec <> @From OR ISNULL(@geo,
    RAISERROR ('TEST 2 FAIL [%dms]: state_id, geom, alt_name and secondary_id must be filled', 16, -1, @ElapsedMs)
 ELSE print 'TEST 2 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: state_id, geom, alt_name, secondary_id filled'
 ROLLBACK TRAN LMG_Test2
-GO
--- ============================================================================ TEST 3
-BEGIN TRAN LMG_Test3
-    declare @test_name sysname = N'LMG_Test3 [sp_MergeLakes] : shape moved'
-DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @n int, @sh int;
-BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
-DECLARE @To uniqueidentifier = NEWID(), @From uniqueidentifier = NEWID();
-INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@To, 1, N'ut-lmg3 Kept Lake'), (@From, 1, N'ut-lmg3 Dup Lake');
-INSERT INTO dbo.Lake_Shape (lake_id, Lake_Shape_shape, Lake_Shape_type)
-     VALUES (@From, geography::STGeomFromText('POLYGON((-94.6 47.2, -94.5 47.2, -94.5 47.3, -94.6 47.3, -94.6 47.2))', 4326), 2);
-SET @sh = SCOPE_IDENTITY();
-EXEC dbo.sp_MergeLakes @From, @To;
-SET @n = (SELECT COUNT(*) FROM dbo.Lake_Shape WHERE lake_id = @To AND Lake_Shape_id = @sh AND Lake_Shape_type = 2);
-END TRY
-BEGIN CATCH SELECT ERROR_NUMBER() AS ErrorNumber, @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, ERROR_MESSAGE() AS ErrorMessage; END CATCH
-SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
-IF ISNULL(@n, 0) <> 1
-   RAISERROR ('TEST 3 FAIL [%dms]: the merged row''s outline must move to the survivor', 16, -1, @ElapsedMs)
-ELSE print 'TEST 3 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: merged row''s outline moved to the survivor'
-ROLLBACK TRAN LMG_Test3
-GO
--- ============================================================================ TEST 4
-BEGIN TRAN LMG_Test4
-    declare @test_name sysname = N'LMG_Test4 [sp_MergeLakes] : shapes united'
-DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @n int, @len0 float, @len1 float;
-BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
-DECLARE @To uniqueidentifier = NEWID(), @From uniqueidentifier = NEWID();
-INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@To, 2, N'ut-lmg4 Kept River'), (@From, 2, N'ut-lmg4 Dup River');
-INSERT INTO dbo.Lake_Shape (lake_id, Lake_Shape_shape, Lake_Shape_type)
-     VALUES (@To,   geography::STGeomFromText('LINESTRING(-66.0 46.0, -66.1 46.1)', 4326), 1),
-            (@From, geography::STGeomFromText('LINESTRING(-66.1 46.1, -66.2 46.2)', 4326), 1);
-SET @len0 = (SELECT Lake_Shape_shape.STLength() FROM dbo.Lake_Shape WHERE lake_id = @To);
-EXEC dbo.sp_MergeLakes @From, @To;
-SELECT @n = COUNT(*), @len1 = MAX(Lake_Shape_shape.STLength()) FROM dbo.Lake_Shape WHERE lake_id = @To;
-END TRY
-BEGIN CATCH SELECT ERROR_NUMBER() AS ErrorNumber, @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, ERROR_MESSAGE() AS ErrorMessage; END CATCH
-SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
-IF ISNULL(@n, 0) <> 1 OR ISNULL(@len1, 0) < 1.9 * @len0
-   RAISERROR ('TEST 4 FAIL [%dms]: one centre line covering both rows expected', 16, -1, @ElapsedMs)
-ELSE print 'TEST 4 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: centre lines united into one'
-ROLLBACK TRAN LMG_Test4
 GO
 -- ============================================================================ TEST 5
 BEGIN TRAN LMG_Test5
@@ -317,28 +276,4 @@ IF ISNULL(@m1, 0) <> 2500 OR ISNULL(@m2, 0) <> 900
    RAISERROR ('TEST 13 FAIL [%dms]: the survivor must keep the larger line_m', 16, -1, @ElapsedMs)
 ELSE print 'TEST 13 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: survivor kept the larger line_m'
 ROLLBACK TRAN LMG_Test13
-GO
--- ============================================================================ TEST 14
--- Production has no Lake_Shape, lake_dam or lake_waterfall: drop them inside the test's transaction (rolled back).
-BEGIN TRAN LMG_Test14
-    declare @test_name sysname = N'LMG_Test14 [sp_MergeLakes] : no shape / barrier tables'
-DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @gone int, @kept int, @fish int, @err nvarchar(400);
-BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
-DECLARE @To uniqueidentifier = NEWID(), @From uniqueidentifier = NEWID();
-DROP TABLE dbo.Lake_Shape;
-DROP TABLE dbo.lake_dam;
-DROP TABLE dbo.lake_waterfall;
-INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@To, 2, N'ut-lmg14 Kept River'), (@From, 2, N'ut-lmg14 Dup River');
-INSERT INTO dbo.lake_fish (lake_Id, fish_Id, created, probability) SELECT TOP 1 @From, fish_id, SYSUTCDATETIME(), 0 FROM dbo.fish ORDER BY fish_id;
-EXEC dbo.sp_MergeLakes @From, @To;
-SET @gone = (SELECT COUNT(*) FROM dbo.lake WHERE lake_id = @From);
-SET @kept = (SELECT COUNT(*) FROM dbo.lake WHERE lake_id = @To);
-SET @fish = (SELECT COUNT(*) FROM dbo.lake_fish WHERE lake_Id = @To);
-END TRY
-BEGIN CATCH SET @err = ERROR_MESSAGE(); SELECT ERROR_NUMBER() AS ErrorNumber, @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, @err AS ErrorMessage; END CATCH
-SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
-IF @err IS NOT NULL OR ISNULL(@gone, 1) <> 0 OR ISNULL(@kept, 0) <> 1 OR ISNULL(@fish, 0) <> 1
-   RAISERROR ('TEST 14 FAIL [%dms]: merge must run without the shape and barrier tables', 16, -1, @ElapsedMs)
-ELSE print 'TEST 14 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: merge ran without shape / barrier tables'
-IF @@TRANCOUNT > 0 ROLLBACK TRAN LMG_Test14
 GO

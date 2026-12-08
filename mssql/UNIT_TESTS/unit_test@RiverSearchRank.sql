@@ -9,7 +9,7 @@ GO
   Fixture notes: every fixture sits in country 'ZZ' (states 'QQ'/'RR') so seed data never matches;
   names carry the token 'utrsr'. Inserting a lake creates its source (16) and mouth (32) Tributaries
   rows by trigger, so fixtures UPDATE those rows. Lake.line_m is the river centre line in metres
-  (TR_Lake_Shape_line_m sets it from Lake_Shape type 1 on CTRL; production has the column only).
+  (from MySQL envmap's shapes by us_import/gen_line_m.py; SQL Server has no shapes since group D).
 
   TEST 1  - state alone (lower case)          -> source OR mouth in it, no name needed
   TEST 2  - country alone                     -> every state of it
@@ -200,10 +200,9 @@ SET @tStart = SYSUTCDATETIME();
 INSERT INTO dbo.lake (lake_id, locType, lake_name, length)
 VALUES (@A, 2, N'Utrsr6 A River', 1), (@B, 2, N'Utrsr6 B River', 1), (@C, 2, N'Utrsr6 C River', 3);
 UPDATE dbo.Tributaries SET Country = 'ZZ', State = 'QQ' WHERE Main_Lake_id IN (@A, @B, @C) AND side = 16;
-INSERT INTO dbo.Lake_Shape (lake_id, Lake_Shape_shape, Lake_Shape_type)
-VALUES (@A, geography::STGeomFromText('LINESTRING(-70.5 45, -70.5 45.02)', 4326), 1);
-INSERT INTO dbo.Lake_Shape (lake_id, Lake_Shape_shape, Lake_Shape_type)
-VALUES (@B, geography::STGeomFromText('LINESTRING(-70.6 45, -70.6 45.01)', 4326), 1);
+-- the lengths of LINESTRING(-70.5 45, -70.5 45.02) and (-70.6 45, -70.6 45.01), as gen_line_m.py would write them
+UPDATE dbo.lake SET line_m = 2223.9 WHERE lake_id = @A;
+UPDATE dbo.lake SET line_m = 1111.9 WHERE lake_id = @B;
 
 SET @json = dbo.fn_river_search_json(NULL, NULL, NULL, NULL, NULL, 'ZZ', 'QQ', NULL, 'length_asc', NULL, NULL);
 
