@@ -2,6 +2,10 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+## 2026-12-08 — staged native portal footer counter
+
+Added read-only fn_portal_footer_counter for FishFind.PortalServices.SqlPortalFooterCounter.ReadAsync, preserving original raw text and empty missing/null behavior. Five failing-first/local rollback tests pass. User authorized versioned source/local testing only; no production changes. See mssql/PORTAL_FOOTER_CONTRACT.md.
+
 ## 2026-12-01 — staged native fish-assignment editor
 
 Added reusable vw_lake_fish_assignment for the full editor's replacement/history/owned-delete behavior, reusing unchanged spAddFish for suggestions. Reconciled source lake_fish.sid to verified deployed IDENTITY(1,1) NOT NULL; no live ALTER. Six failing-first regressions pass; fresh suite has 740 PASS and the same 15 baseline failures. Core has 624 passing checks plus 16 original-handler localhost checks. Production is unchanged. See mssql/LAKE_FISH_EDITOR_CONTRACTS.md.

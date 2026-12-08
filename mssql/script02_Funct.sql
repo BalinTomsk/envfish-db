@@ -7205,3 +7205,18 @@ AS RETURN
                      UNION SELECT mouth_zone FROM dbo.vw_lake WHERE lake_id=@lake))))
 )
 GO
+
+------------------------------------------------------------------------------
+-- FishFind.PortalServices.SqlPortalFooterCounter.ReadAsync; original Site.Master
+-- VisitCounterQuery/ReadSingleString behavior. Read only; no counter increment.
+IF OBJECT_ID(N'dbo.fn_portal_footer_counter', N'FN') IS NOT NULL
+    DROP FUNCTION dbo.fn_portal_footer_counter
+GO
+CREATE FUNCTION dbo.fn_portal_footer_counter()
+RETURNS nvarchar(max)
+AS
+BEGIN
+    RETURN ISNULL((SELECT config_value FROM dbo.global_configuration
+                   WHERE config_attribute = 'counter'), N'');
+END
+GO
