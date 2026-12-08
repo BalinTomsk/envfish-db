@@ -143,3 +143,28 @@ CREATE TABLE lake_map
     CONSTRAINT PK_lake_map PRIMARY KEY (lake_map_id),
     UNIQUE KEY UK_lake_map (lake_map_ownerid, lake_map_hash)
 ) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- lake_doc: documents of a water body (PDF, Word, OpenDocument, RTF and plain-text formats), one uploaded file per
+--   row. envmap-only (not in MSSQL), added 2026-12-07; the envmap service is its only writer
+--   (sp_lake_doc_insert / sp_lake_doc_delete). Many per water body; unique per (lake_id, hash), hash = SHA1(bytes).
+--   lake_doc_name: the original file name; its extension gives the format and the MIME type (service rule,
+--   efcs-backend/service/envmap Maps/DocumentFileTypes.cs). lake_doc_size: LENGTH(lake_doc_file), kept so the list
+--   does not read the bytes. The unique key starts with lake_id, so it also serves the per-water-body list.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE lake_doc
+(
+    lake_doc_id        INT            NOT NULL AUTO_INCREMENT,
+    lake_id            CHAR(36)       NOT NULL,
+    lake_doc_file      LONGBLOB       NOT NULL,
+    lake_doc_size      BIGINT         NOT NULL,
+    lake_doc_name      VARCHAR(255)   NOT NULL,
+    lake_doc_title     VARCHAR(255)   NULL,
+    lake_doc_source    VARCHAR(255)   NULL,
+    lake_doc_author    VARCHAR(255)   NULL,
+    lake_doc_hash      BINARY(20)     NOT NULL,
+    lake_doc_stamp     DATETIME(6)    NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_lake_doc PRIMARY KEY (lake_doc_id),
+    UNIQUE KEY UK_lake_doc (lake_id, lake_doc_hash),
+    CONSTRAINT CK_lake_doc_size CHECK (lake_doc_size > 0)
+) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
