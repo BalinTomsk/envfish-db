@@ -857,16 +857,16 @@ GO
 --   lake_fish     : species the survivor lacks (same fish + probability) are inserted, so TR_insLakes_Fish raises IsFish
 --                   and adds fish_location for its stations; a shared one keeps the survivor's row; lake_bytefish follows
 --   Lake_State    : a month the survivor has keeps its values and fills NULLs; other months move
---   Lake.line_m   : the larger of the two (on CTRL TR_Lake_Shape_line_m then sets it from the merged shapes)
---   Lake_Shape    : a shape type the survivor has is united with the merged row's; a type it lacks is moved
---                   (CTRL only: Lake_Shape, lake_waterfall and lake_dam are reached behind OBJECT_ID, so the same
---                   procedure runs on production, which has none of them)
+--   Lake.line_m   : the larger of the two (gen_line_m.py later sets it from envmap's merged shapes)
 --   other tables  : WaterStation, spot, fish_spot, user_spot, catch_memo, catch_pending_fish, zone_regulations,
---                   regulations, fish_record, fish_Rule, lake_image, lake_waterfall, lake_dam (duplicates of
---                   a survivor row are dropped where a unique key would refuse them)
--- Not here: MySQL news.lake_id (news lives in MySQL). After this merge, run the news half there with the same
--- arguments: CALL sp_MergeLakes('<fromLake>', '<toLake>') (mysql/script02_Proc.sql). envdata's station.lake_id
--- follows WaterStation by itself (the hourly full station mirror).
+--                   regulations, fish_record, fish_Rule, lake_image (duplicates of a survivor row are dropped where a
+--                   unique key would refuse them)
+-- Not here, two MySQL halves to run after this merge with the same water bodies:
+--   news.lake_id (news lives in MySQL): CALL sp_MergeLakes('<fromLake>', '<toLake>') (mysql/script02_Proc.sql);
+--   shapes, dams, waterfalls, map files (MySQL envmap, group D): CALL sp_merge_lakes('<fromLake>', '<toLake>', @r)
+--     (mysql/envmap/script02_Proc.sql; us_import/gen_merge_envmap.py writes it for a merge batch), then
+--     barrier_angle.py --update --lakes for the survivors.
+-- envdata's station.lake_id follows WaterStation by itself (the hourly full station mirror).
 -- One transaction (a savepoint inside a caller's); any error rolls the merge back and is raised. A merged row that is
 -- already gone is a no-op; a missing survivor or the same id twice is an error.
 create PROCEDURE dbo.sp_MergeLakes @fromLake uniqueidentifier, @toLake uniqueidentifier
@@ -1050,26 +1050,7 @@ BEGIN TRY
      WHERE s.Lake_id = @fromLake AND EXISTS (SELECT 1 FROM dbo.Lake_State t WHERE t.Lake_id = @toLake AND t.month = s.month);
     UPDATE dbo.Lake_State SET Lake_id = @toLake WHERE Lake_id = @fromLake;
 
-    -- 6. shapes (CTRL only): unite a type the survivor has (into its first shape of that type), move the others.
-    --    Dynamic SQL, so the procedure compiles and runs where the table does not exist (production).
-    IF OBJECT_ID('dbo.Lake_Shape', 'U') IS NOT NULL
-        EXEC sp_executesql N'
-    UPDATE k SET Lake_Shape_shape = k.Lake_Shape_shape.STUnion(u.shape), Lake_Shape_stamp = SYSUTCDATETIME()
-    FROM dbo.Lake_Shape k
-    JOIN (SELECT ISNULL(Lake_Shape_type, -1) AS typ, geography::UnionAggregate(Lake_Shape_shape) AS shape
-            FROM dbo.Lake_Shape WHERE lake_id = @fromLake GROUP BY ISNULL(Lake_Shape_type, -1)) u
-      ON u.typ = ISNULL(k.Lake_Shape_type, -1)
-    WHERE k.lake_id = @toLake
-      AND k.Lake_Shape_id = (SELECT MIN(x.Lake_Shape_id) FROM dbo.Lake_Shape x
-                              WHERE x.lake_id = @toLake AND ISNULL(x.Lake_Shape_type, -1) = u.typ);
-    DELETE s FROM dbo.Lake_Shape s
-     WHERE s.lake_id = @fromLake
-       AND EXISTS (SELECT 1 FROM dbo.Lake_Shape k WHERE k.lake_id = @toLake
-                                                    AND ISNULL(k.Lake_Shape_type, -1) = ISNULL(s.Lake_Shape_type, -1));
-    UPDATE dbo.Lake_Shape SET lake_id = @toLake WHERE lake_id = @fromLake;'
-            , N'@fromLake uniqueidentifier, @toLake uniqueidentifier', @fromLake, @toLake;
-
-    -- 7. everything else that points at the merged row
+    -- 6. everything else that points at the merged row (shapes and barriers: envmap's sp_merge_lakes, see the header)
     UPDATE dbo.WaterStation       SET lakeid = @toLake                     WHERE lakeid = @fromLake;
     UPDATE dbo.spot               SET lake_id = @toLake                    WHERE lake_id = @fromLake;
     UPDATE dbo.fish_spot          SET lake_id = @toLake                    WHERE lake_id = @fromLake;
@@ -1079,12 +1060,6 @@ BEGIN TRY
     UPDATE dbo.zone_regulations   SET lake_id = @toLake                    WHERE lake_id = @fromLake;
     UPDATE dbo.fish_Rule          SET lake_id = @toLake                    WHERE lake_id = @fromLake;
     UPDATE dbo.lake_image         SET lake_image_ownerid = @toLake         WHERE lake_image_ownerid = @fromLake;
-    IF OBJECT_ID('dbo.lake_waterfall', 'U') IS NOT NULL      -- CTRL only, as the shapes
-        EXEC sp_executesql N'UPDATE dbo.lake_waterfall SET lake_id = @toLake, lake_waterfall_stamp = GETUTCDATE() WHERE lake_id = @fromLake;'
-                         , N'@fromLake uniqueidentifier, @toLake uniqueidentifier', @fromLake, @toLake;
-    IF OBJECT_ID('dbo.lake_dam', 'U') IS NOT NULL
-        EXEC sp_executesql N'UPDATE dbo.lake_dam SET lake_id = @toLake, lake_dam_stamp = GETUTCDATE() WHERE lake_id = @fromLake;'
-                         , N'@fromLake uniqueidentifier, @toLake uniqueidentifier', @fromLake, @toLake;
     -- unique keys that include the lake: drop the merged row's duplicates of a survivor row, move the rest
     DELETE r FROM dbo.fish_record r
      WHERE r.lake_id = @fromLake
@@ -4932,7 +4907,7 @@ GO
 -- candidates the longest lake name wins, then the nearest ("Utsimp Lake North Access" -> "Utsimp Lake North", not "Utsimp Lake").
 -- Only spots with a name and the zero guid are looked at, so a second run links nothing and the 2014 rows (no name) are never touched.
 -- @source limits it to one dataset (NULL = all); @apply = 0 only counts. Spots that match nothing stay un-assigned, coordinates kept.
--- Why by name: dbo.Lake_Shape holds shapes for very few Ontario water bodies (2026-11-09: 17 of 2,430 LIO points within 600 m of one).
+-- Why by name: envmap's Lake_Shape (then dbo.Lake_Shape) holds shapes for very few Ontario water bodies (2026-11-09: 17 of 2,430 LIO points within 600 m of one).
 --
 -- Called from: ontario_spots/Import-LioSpots.ps1 right after dbo.sp_spot_upsert; nothing in the web app.
 -- Covered by UNIT_TESTS/unit_test@SpotImport.sql.

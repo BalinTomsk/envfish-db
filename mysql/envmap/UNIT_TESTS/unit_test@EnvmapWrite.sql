@@ -1,4 +1,5 @@
--- MySQL envmap unit tests: the lake_map write procedures (script02_Proc.sql) used by the envmap service.
+-- MySQL envmap unit tests: the lake_map write procedures (script02_Proc.sql) used by the envmap service, and
+-- sp_merge_lakes (tests 8-9).
 -- One PROCEDURE per test, own handler, own transaction, ROLLBACK.
 SET NAMES utf8mb4;
 
@@ -153,6 +154,86 @@ BEGIN
     ROLLBACK;
 END //
 
+-- ----------------------------------------------------------------
+-- TEST 8: sp_merge_lakes unites a shape type the survivor has, moves the type it lacks, moves dams / waterfalls,
+--         drops a map file the survivor already has and moves the other; a second run finds nothing
+-- ----------------------------------------------------------------
+DROP PROCEDURE IF EXISTS test_08 //
+CREATE PROCEDURE test_08()
+BEGIN
+    DECLARE v_a DOUBLE; DECLARE v_b DOUBLE; DECLARE v_len DOUBLE;
+    DECLARE r JSON; DECLARE r2 JSON;
+    DECLARE v_to_shapes INT; DECLARE v_from_left INT; DECLARE v_bar INT; DECLARE v_maps INT; DECLARE v_stamp_kept INT;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 8 FAIL: unexpected SQL error' AS message; END;
+    START TRANSACTION;
+    -- merged row 8e01..: a river line (type 1) and an outline (type 2); survivor 9e01..: a river line (type 1)
+    INSERT INTO Lake_Shape (lake_id, Lake_Shape_id, Lake_Shape_shape, Lake_Shape_type, Lake_Shape_stamp) VALUES
+      ('8e012b12-849c-20c3-8532-2f7a21cfcc58', 900081,
+       ST_GeomFromText('LINESTRING(-179.5 -84.5, -179.4 -84.4)', 4326, 'axis-order=long-lat'), 1, '2026-01-01 00:00:00'),
+      ('8e012b12-849c-20c3-8532-2f7a21cfcc58', 900082,
+       ST_GeomFromText('POLYGON((-179.0 -84.0, -178.9 -84.0, -178.9 -83.9, -179.0 -84.0))', 4326, 'axis-order=long-lat'), 2,
+       '2026-01-02 00:00:00'),
+      ('9e012b12-849c-20c3-8532-2f7a21cfcc58', 900083,
+       ST_GeomFromText('LINESTRING(-170.5 -84.5, -170.4 -84.4)', 4326, 'axis-order=long-lat'), 1, '2026-01-03 00:00:00');
+    SELECT len_m INTO v_a FROM Lake_Shape_index WHERE Lake_Shape_id = 900081;
+    SELECT len_m INTO v_b FROM Lake_Shape_index WHERE Lake_Shape_id = 900083;
+    INSERT INTO lake_dam (lake_dam_id, lake_id, lat, lon, link_method, bar_deg)
+    VALUES ('a0000000-0000-4000-8000-000000000081', '8e012b12-849c-20c3-8532-2f7a21cfcc58', -84.45, -179.45, 'manual', 45);
+    INSERT INTO lake_waterfall (lake_waterfall_id, lake_id, lat, lon, link_method)
+    VALUES ('a0000000-0000-4000-8000-000000000082', '8e012b12-849c-20c3-8532-2f7a21cfcc58', -84.45, -179.44, 'manual');
+    INSERT INTO lake_map (lake_map_id, lake_map_ownerid, lake_map_pic, lake_map_source, lake_map_author, lake_map_link,
+                          lake_map_hash) VALUES
+      (900081, '8e012b12-849c-20c3-8532-2f7a21cfcc58', _binary'same', '', '', '', 0x81),
+      (900082, '8e012b12-849c-20c3-8532-2f7a21cfcc58', _binary'only', '', '', '', 0x82),
+      (900083, '9e012b12-849c-20c3-8532-2f7a21cfcc58', _binary'same', '', '', '', 0x81);
+
+    CALL sp_merge_lakes('8E012B12-849C-20C3-8532-2F7A21CFCC58', '9e012b12-849c-20c3-8532-2f7a21cfcc58', r);
+    CALL sp_merge_lakes('8e012b12-849c-20c3-8532-2f7a21cfcc58', '9e012b12-849c-20c3-8532-2f7a21cfcc58', r2);
+
+    SELECT COUNT(*) INTO v_to_shapes FROM Lake_Shape
+     WHERE lake_id = '9e012b12-849c-20c3-8532-2f7a21cfcc58' AND Lake_Shape_id IN (900082, 900083);
+    SELECT (SELECT COUNT(*) FROM Lake_Shape WHERE lake_id = '8e012b12-849c-20c3-8532-2f7a21cfcc58')
+         + (SELECT COUNT(*) FROM Lake_Shape WHERE Lake_Shape_id = 900081)
+         + (SELECT COUNT(*) FROM Lake_Shape_index WHERE lake_id = '8e012b12-849c-20c3-8532-2f7a21cfcc58')
+      INTO v_from_left;
+    SELECT len_m INTO v_len FROM Lake_Shape_index WHERE Lake_Shape_id = 900083;
+    SELECT COUNT(*) INTO v_stamp_kept FROM Lake_Shape WHERE Lake_Shape_id = 900082 AND Lake_Shape_stamp = '2026-01-02 00:00:00';
+    SELECT (SELECT COUNT(*) FROM lake_dam WHERE lake_dam_id = 'a0000000-0000-4000-8000-000000000081'
+                                            AND lake_id = '9e012b12-849c-20c3-8532-2f7a21cfcc58' AND bar_deg = 45)
+         + (SELECT COUNT(*) FROM lake_waterfall WHERE lake_waterfall_id = 'a0000000-0000-4000-8000-000000000082'
+                                                  AND lake_id = '9e012b12-849c-20c3-8532-2f7a21cfcc58')
+      INTO v_bar;
+    SELECT COUNT(*) INTO v_maps FROM lake_map
+     WHERE (lake_map_ownerid = '9e012b12-849c-20c3-8532-2f7a21cfcc58' AND lake_map_id IN (900082, 900083))
+        OR lake_map_id = 900081;
+    SELECT IF(v_to_shapes = 2 AND v_from_left = 0 AND ABS(v_len - (v_a + v_b)) < 1 AND v_stamp_kept = 1 AND v_bar = 2
+              AND v_maps = 2
+              AND r = JSON_OBJECT('shapesUnited', 1, 'shapesMoved', 1, 'dams', 1, 'waterfalls', 1, 'mapsMoved', 1, 'mapsDropped', 1)
+              AND r2 = JSON_OBJECT('shapesUnited', 0, 'shapesMoved', 0, 'dams', 0, 'waterfalls', 0, 'mapsMoved', 0, 'mapsDropped', 0),
+              'TEST 8 PASS: merge unites, moves shapes / barriers / maps; second run does nothing',
+              CONCAT('TEST 8 FAIL: ', COALESCE(CAST(r AS CHAR), 'NULL'), ' to_shapes=', v_to_shapes, ' left=', v_from_left,
+                     ' len=', ROUND(v_len), ' a+b=', ROUND(v_a + v_b), ' stamp=', v_stamp_kept, ' bar=', v_bar,
+                     ' maps=', v_maps)) AS message;
+    ROLLBACK;
+END //
+
+-- ----------------------------------------------------------------
+-- TEST 9: sp_merge_lakes refuses a water body merged into itself (any case) and a NULL id
+-- ----------------------------------------------------------------
+DROP PROCEDURE IF EXISTS test_09 //
+CREATE PROCEDURE test_09()
+BEGIN
+    DECLARE r JSON; DECLARE v_refused INT DEFAULT 0;
+    DECLARE CONTINUE HANDLER FOR SQLSTATE '45000' SET v_refused = v_refused + 1;
+    START TRANSACTION;
+    CALL sp_merge_lakes('8e012b12-849c-20c3-8532-2f7a21cfcc58', '8E012B12-849C-20C3-8532-2F7A21CFCC58', r);
+    CALL sp_merge_lakes(NULL, '8e012b12-849c-20c3-8532-2f7a21cfcc58', r);
+    CALL sp_merge_lakes('8e012b12-849c-20c3-8532-2f7a21cfcc58', NULL, r);
+    SELECT IF(v_refused = 3, 'TEST 9 PASS: merge into itself / NULL id refused',
+                             'TEST 9 FAIL: merge into itself / NULL id accepted') AS message;
+    ROLLBACK;
+END //
+
 DELIMITER ;
 
 CALL test_01();
@@ -162,6 +243,8 @@ CALL test_04();
 CALL test_05();
 CALL test_06();
 CALL test_07();
+CALL test_08();
+CALL test_09();
 
 DROP PROCEDURE IF EXISTS test_01;
 DROP PROCEDURE IF EXISTS test_02;
@@ -170,3 +253,5 @@ DROP PROCEDURE IF EXISTS test_04;
 DROP PROCEDURE IF EXISTS test_05;
 DROP PROCEDURE IF EXISTS test_06;
 DROP PROCEDURE IF EXISTS test_07;
+DROP PROCEDURE IF EXISTS test_08;
+DROP PROCEDURE IF EXISTS test_09;

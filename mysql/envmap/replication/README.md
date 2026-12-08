@@ -83,7 +83,7 @@ SELECT COUNT(*) FROM envmap.Lake_Shape;          -- same on both
   by the table's database; a DDL statement is filtered by its *default* database, so run envmap DDL after `USE envmap`
   (as `build.cmd` does), never as `ALTER TABLE envmap.x` from another database.
 - **Do not load with `sql_log_bin = 0` any more**: a change written with the binlog off never reaches the other copy.
-  `load/load_envmap.sh` does that for the first load of an empty database only; a reload with replication running
+  the former `load/load_envmap.sh` did that for the first load of an empty database only (removed in group D); a reload with replication running
   must keep the binlog on (and the other side receives the whole load, ~2 GB of shapes).
 - **No conflict resolution.** If both copies change the same row at the same time, the second apply fails (duplicate
   key / row not found) and that channel stops with the error in `Last_SQL_Error`. Fix the row on one side, then

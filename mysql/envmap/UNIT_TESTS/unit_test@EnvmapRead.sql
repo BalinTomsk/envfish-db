@@ -329,6 +329,28 @@ BEGIN
     ROLLBACK;
 END //
 
+-- ----------------------------------------------------------------
+-- TEST 15: a collection (a line plus a stray point, ST_GeometryType GEOMCOLLECTION) has the line's length, in
+--          fn_shape_length_m and in Lake_Shape_index (was 0 until 2026-12-07: Salt River, 11 shapes)
+-- ----------------------------------------------------------------
+DROP PROCEDURE IF EXISTS test_15 //
+CREATE PROCEDURE test_15()
+BEGIN
+    DECLARE v_line DOUBLE; DECLARE v_coll DOUBLE; DECLARE v_idx DOUBLE;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 15 FAIL: unexpected SQL error' AS message; END;
+    START TRANSACTION;
+    SET v_line = fn_shape_length_m(ST_GeomFromText('LINESTRING(-179.5 -84.5, -179.4 -84.4)', 4326, 'axis-order=long-lat'));
+    SET v_coll = fn_shape_length_m(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(-179.6 -84.6), LINESTRING(-179.5 -84.5, -179.4 -84.4))',
+                                                   4326, 'axis-order=long-lat'));
+    CALL t_shape('6d012b12-849c-20c3-8532-2f7a21cfcc58', 900115,
+                 'GEOMETRYCOLLECTION(POINT(-179.6 -84.6), LINESTRING(-179.5 -84.5, -179.4 -84.4))', 1);
+    SELECT len_m INTO v_idx FROM Lake_Shape_index WHERE Lake_Shape_id = 900115;
+    SELECT IF(v_line > 11000 AND ABS(v_coll - v_line) < 0.001 AND ABS(v_idx - v_line) < 0.001,
+              'TEST 15 PASS: a collection has its line length (function and index)',
+              CONCAT('TEST 15 FAIL: line ', v_line, ' collection ', v_coll, ' index ', v_idx)) AS message;
+    ROLLBACK;
+END //
+
 DELIMITER ;
 
 CALL test_01();
@@ -345,6 +367,7 @@ CALL test_11();
 CALL test_12();
 CALL test_13();
 CALL test_14();
+CALL test_15();
 
 DROP PROCEDURE IF EXISTS test_01;
 DROP PROCEDURE IF EXISTS test_02;
@@ -360,4 +383,5 @@ DROP PROCEDURE IF EXISTS test_11;
 DROP PROCEDURE IF EXISTS test_12;
 DROP PROCEDURE IF EXISTS test_13;
 DROP PROCEDURE IF EXISTS test_14;
+DROP PROCEDURE IF EXISTS test_15;
 DROP PROCEDURE IF EXISTS t_shape;
