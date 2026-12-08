@@ -58,8 +58,10 @@ END //
 --                   of the former sp_MergeLakes step 6.
 --   lake_dam, lake_waterfall   move, stamp now. bar_deg is kept: it is recomputed when the barriers are next loaded.
 --   lake_map        a file the survivor already has (same hash) is dropped, the others move (UK_lake_map).
+--   lake_doc        same rule as lake_map (UK_lake_doc).
 --   Re-running it finds nothing to do. Ids are compared lower-case. p_from = p_to or a NULL id is refused (45000).
---   p_result: {"shapesUnited", "shapesMoved", "dams", "waterfalls", "mapsMoved", "mapsDropped"}.
+--   p_result: {"shapesUnited", "shapesMoved", "dams", "waterfalls", "mapsMoved", "mapsDropped", "docsMoved",
+--             "docsDropped"}.
 --   Callers: the merge run's generated MySQL script (us_import), the merge_table catch-up for merges made in the
 --   production editor. Tests: unit_test@EnvmapWrite.sql 8-9.
 -- ------------------------------------------------------------------------------------------------------------
@@ -79,6 +81,8 @@ BEGIN
     DECLARE v_falls INT DEFAULT 0;
     DECLARE v_maps INT DEFAULT 0;
     DECLARE v_dropped INT DEFAULT 0;
+    DECLARE v_docs INT DEFAULT 0;
+    DECLARE v_docs_dropped INT DEFAULT 0;
     SET p_result = NULL;
     IF p_from IS NULL OR p_to IS NULL OR LOWER(p_from) = LOWER(p_to) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'sp_merge_lakes: two different water-body ids are required';
@@ -122,8 +126,16 @@ BEGIN
     UPDATE lake_map SET lake_map_ownerid = p_to WHERE lake_map_ownerid = p_from;
     SET v_maps = ROW_COUNT();
 
+    DELETE d FROM lake_doc d
+      JOIN lake_doc k ON k.lake_id = p_to AND k.lake_doc_hash = d.lake_doc_hash
+     WHERE d.lake_id = p_from;
+    SET v_docs_dropped = ROW_COUNT();
+    UPDATE lake_doc SET lake_id = p_to WHERE lake_id = p_from;
+    SET v_docs = ROW_COUNT();
+
     SET p_result = JSON_OBJECT('shapesUnited', v_united, 'shapesMoved', v_moved, 'dams', v_dams, 'waterfalls', v_falls,
-                               'mapsMoved', v_maps, 'mapsDropped', v_dropped);
+                               'mapsMoved', v_maps, 'mapsDropped', v_dropped,
+                               'docsMoved', v_docs, 'docsDropped', v_docs_dropped);
 END //
 
 -- ------------------------------------------------------------------------------------------------------------
@@ -234,6 +246,57 @@ CREATE PROCEDURE sp_lake_map_delete(
     OUT p_status VARCHAR(16))
 BEGIN
     DELETE FROM lake_map WHERE lake_map_id = p_map_id AND lake_map_ownerid = LOWER(p_owner);
+    SET p_status = IF(ROW_COUNT() > 0, 'deleted', 'not_found');
+END //
+
+-- ------------------------------------------------------------------------------------------------------------
+-- lake_doc writes (documents of a water body, 2026-12-07). The envmap service is the only caller
+-- (efcs-backend/service/envmap, LakeDocumentController; docapi reaches the service). Results come back through OUT
+-- parameters, read as session variables like the lake_map procedures.
+-- Dedup rule: one row per (lake_id, hash), hash = SHA1(file bytes).
+-- p_status values: 'created', 'existing' (the same bytes are already a document of this water body; p_doc_id = that
+--                  row, nothing written), 'deleted', 'not_found' (no such id on this water body).
+-- ------------------------------------------------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS sp_lake_doc_insert //
+CREATE PROCEDURE sp_lake_doc_insert(
+    IN  p_lake     CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_file     LONGBLOB,
+    IN  p_name     VARCHAR(255),
+    IN  p_title    VARCHAR(255),
+    IN  p_source   VARCHAR(255),
+    IN  p_author   VARCHAR(255),
+    IN  p_stamp    DATETIME(6),
+    OUT p_doc_id   INT,
+    OUT p_status   VARCHAR(16))
+BEGIN
+    DECLARE v_hash BINARY(20);
+    SET p_doc_id = NULL, p_status = NULL;
+    IF p_lake IS NULL OR p_file IS NULL OR LENGTH(p_file) = 0 OR NULLIF(TRIM(p_name), '') IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'sp_lake_doc_insert: water body, file bytes and file name are required';
+    END IF;
+    SET v_hash = UNHEX(SHA1(p_file));
+
+    SELECT lake_doc_id INTO p_doc_id FROM lake_doc
+     WHERE lake_id = LOWER(p_lake) AND lake_doc_hash = v_hash LIMIT 1;
+    IF p_doc_id IS NOT NULL THEN
+        SET p_status = 'existing';
+    ELSE
+        INSERT INTO lake_doc (lake_id, lake_doc_file, lake_doc_size, lake_doc_name, lake_doc_title, lake_doc_source,
+                              lake_doc_author, lake_doc_hash, lake_doc_stamp)
+        VALUES (LOWER(p_lake), p_file, LENGTH(p_file), TRIM(p_name), p_title, p_source, p_author, v_hash,
+                COALESCE(p_stamp, UTC_TIMESTAMP(6)));
+        SET p_doc_id = LAST_INSERT_ID(), p_status = 'created';
+    END IF;
+END //
+
+-- sp_lake_doc_delete: deletes one document, only when it belongs to the water body p_lake.
+DROP PROCEDURE IF EXISTS sp_lake_doc_delete //
+CREATE PROCEDURE sp_lake_doc_delete(
+    IN  p_lake   CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_doc_id INT,
+    OUT p_status VARCHAR(16))
+BEGIN
+    DELETE FROM lake_doc WHERE lake_doc_id = p_doc_id AND lake_id = LOWER(p_lake);
     SET p_status = IF(ROW_COUNT() > 0, 'deleted', 'not_found');
 END //
 

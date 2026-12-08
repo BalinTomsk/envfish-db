@@ -18,8 +18,9 @@ BEGIN
       JOIN information_schema.innodb_tablespaces s ON s.space = t.space
      WHERE s.name = 'envmap'
        AND LOWER(t.name) IN (LOWER(CONCAT(DATABASE(), '/Lake_Shape')), LOWER(CONCAT(DATABASE(), '/lake_dam')),
-                             LOWER(CONCAT(DATABASE(), '/lake_waterfall')), LOWER(CONCAT(DATABASE(), '/lake_map')));
-    SELECT IF(v_n = 4, 'TEST 1 PASS: all 4 tables are in tablespace envmap',
+                             LOWER(CONCAT(DATABASE(), '/lake_waterfall')), LOWER(CONCAT(DATABASE(), '/lake_map')),
+                             LOWER(CONCAT(DATABASE(), '/lake_doc')));
+    SELECT IF(v_n = 5, 'TEST 1 PASS: all 5 tables are in tablespace envmap',
                        'TEST 1 FAIL: a table is outside tablespace envmap') AS message;
 END //
 

@@ -658,7 +658,11 @@ A water-body merge runs `sp_merge_lakes` here (shapes, dams, waterfalls and `lak
   in OUT parameters (`created`/`existing`/`updated`/`duplicate`/`deleted`/`not_found`), dedup per (owner, SHA1(bytes +
   link)), every call checks the owner. Caller: the envmap service. Tests:
   `UNIT_TESTS/unit_test@EnvmapWrite.sql` (7). `sp_merge_lakes(from, to, OUT result)`: the envmap half of a water-body
-  merge (TEST 8-9).
+  merge (TEST 8-9); it also moves `lake_doc` rows (`docsMoved`, `docsDropped`).
+- **`lake_doc`** (2026-12-07, envmap-only): documents of a water body (PDF, Word, ODT, RTF, UTF-8 text), one file per
+  row, unique per (lake_id, SHA1(bytes)). Reads `fn_lake_doc_list_json`, `fn_lake_doc_file_part`; writes
+  `sp_lake_doc_insert` / `sp_lake_doc_delete`. Caller: envmap `LakeDocumentController`. Tests: EnvmapWrite 10-13.
+  Applied live on mysql-local 2026-12-07 with `USE envmap`; replicated to the droplet (verified).
 - **`bar_deg`** (`lake_dam`, `lake_waterfall`): the map symbol rotation, computed in Python by `load/barrier_angle.py`
   (MySQL lacks `ShortestLineTo` / `STBoundary`; a port of the former MSSQL `fn_lake_barrier_map`, 99.2% identical, 205 of
   26,257 off by 1 degree, 6 by 3-19). `--update` writes only the values that differ.

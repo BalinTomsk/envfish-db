@@ -2,6 +2,16 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-07: **envmap: documents of a water body (`lake_doc`).** New envmap-only table `lake_doc` (one file per row,
+  unique per (lake_id, SHA1(bytes)), `lake_doc_size` kept so the list never reads the bytes; tablespace `envmap`), read
+  by `fn_lake_doc_list_json` / `fn_lake_doc_file_part` and written by `sp_lake_doc_insert` (`created` / `existing`;
+  refuses no owner, no or empty bytes, a blank name) / `sp_lake_doc_delete` (owner checked). Caller: the envmap service
+  (`LakeDocumentController`), reached through docapi 1.48.0. `sp_merge_lakes` also moves documents (same dedup rule as
+  `lake_map`) and its result gains `docsMoved` / `docsDropped`. Tests: EnvmapSchema 1 counts 5 tables, EnvmapWrite 8
+  covers documents, new EnvmapWrite 10-13; 35 PASS through `averify.py`. Also shortened the TEST 8 PASS line, which was
+  83 characters (the contract is under 80). **Applied 2026-12-07** on mysql-local with `USE envmap` (only the new
+  objects and `sp_merge_lakes`); replicated to the droplet and checked there; both channels running, no errors.
+
 - 2026-12-07: **Shapes, dams and waterfalls live on MySQL envmap only (group D).** SQL Server sources no longer create
   `Lake_Shape` (indexes, `FK_Lake_Shape`, `TR_Lake_Shape_line_m`), `lake_waterfall`, `lake_dam` (FKs, `merge_table`
   rows) or `fn_lake_barrier_map`; `script02_Funct.sql` drops the function where it exists. `sp_MergeLakes` lost its shape

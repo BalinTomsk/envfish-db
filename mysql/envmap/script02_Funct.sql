@@ -369,4 +369,39 @@ BEGIN
               FROM lake_map WHERE lake_map_id = p_map_id AND lake_map_ownerid = p_owner);
 END //
 
+-- ------------------------------------------------------------------------------------------------------------
+-- fn_lake_doc_list_json: every document of a water body, oldest first, WITHOUT the bytes. Returns
+-- [{"id","name","title","source","author","size","stamp"}], [] when none. The bytes come from fn_lake_doc_file_part.
+-- ------------------------------------------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS fn_lake_doc_list_json //
+CREATE FUNCTION fn_lake_doc_list_json(p_lake CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci)
+RETURNS JSON
+READS SQL DATA
+BEGIN
+    DECLARE v_list JSON DEFAULT NULL;
+    SELECT JSON_ARRAYAGG(JSON_OBJECT('id', lake_doc_id, 'name', lake_doc_name, 'title', lake_doc_title,
+                                     'source', lake_doc_source, 'author', lake_doc_author, 'size', lake_doc_size,
+                                     'stamp', DATE_FORMAT(lake_doc_stamp, '%Y-%m-%dT%H:%i:%sZ')))
+           OVER (ORDER BY lake_doc_stamp, lake_doc_id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+      INTO v_list
+      FROM lake_doc WHERE lake_id = LOWER(p_lake)
+     LIMIT 1;
+    RETURN COALESCE(v_list, JSON_ARRAY());
+END //
+
+-- ------------------------------------------------------------------------------------------------------------
+-- fn_lake_doc_file_part: at most p_length bytes of one document from the 0-based p_offset, only for the water body
+-- that owns it (NULL otherwise); empty past the end. The service streams a file in parts (same reason as
+-- fn_lake_map_pic_part: MySqlConnector buffers a whole row). The size is lake_doc_size in fn_lake_doc_list_json.
+-- ------------------------------------------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS fn_lake_doc_file_part //
+CREATE FUNCTION fn_lake_doc_file_part(p_lake CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci, p_doc_id INT,
+                                      p_offset BIGINT, p_length INT)
+RETURNS LONGBLOB
+READS SQL DATA
+BEGIN
+    RETURN (SELECT SUBSTRING(lake_doc_file, p_offset + 1, p_length)
+              FROM lake_doc WHERE lake_doc_id = p_doc_id AND lake_id = LOWER(p_lake));
+END //
+
 DELIMITER ;
