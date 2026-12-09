@@ -201,18 +201,20 @@ CREATE TABLE regulation_zone
 
 -- ------------------------------------------------------------------------------------------------------------
 -- map_zone: the boundary polygon of one administrative area that fishing regulations name: a country, a state /
---   province, a county (US county, Canadian county / district / regional municipality) or a municipality (city,
---   town, township). envmap-only (not in MSSQL), added 2026-12-09; the envmap service is its only writer
+--   province, a region (an area of a state / province above its counties: a Quebec administrative region, a
+--   tourism / management region), a county (US county, Canadian county / district / regional municipality) or a
+--   municipality (city, town, township). The region level was added 2026-12-09 (second change). envmap-only (not in MSSQL), added 2026-12-09; the envmap service is its only writer
 --   (sp_map_zone_insert / _update / _delete), admin callers only (docapi checks the role).
 --   map_zone_level says which of the name columns are set (CK_map_zone_level):
 --     'country'      : country only
 --     'state'        : country, state
+--     'region'       : country, state, region
 --     'county'       : country, state, county
 --     'municipality' : country, state, municipality; county optional (the county the municipality is in)
 --   country: 'CA' / 'US'; state: the province / state code ('ON', 'AL'), upper case as dbo.Tributaries.state.
 --   county / municipality: the name as MSSQL stores it ("Bibb", "Muskoka"); compared case- and accent-insensitive.
 --   map_zone_code: the official code when there is one (US FIPS "01007", StatCan CDUID / CSDUID), else NULL.
---   map_zone_key (generated) makes one row per (level, country, state, county, municipality); NULL parts are ''.
+--   map_zone_key (generated) makes one row per (level, country, state, region, county, municipality); NULL parts are ''.
 --   map_zone_shape: POLYGON or MULTIPOLYGON, SRID 4326, written from GeoJSON (x = longitude) and read back with
 --   ST_AsGeoJSON, as regulation_zone (fn_regulation_zone_shape / _bbox serve both tables). Areas of different
 --   levels nest, and areas may overlap: fn_map_zone_at_json returns every area at a point.
@@ -223,6 +225,7 @@ CREATE TABLE map_zone
     map_zone_level         VARCHAR(12)   NOT NULL,
     map_zone_country       CHAR(2)       NOT NULL,
     map_zone_state         VARCHAR(3)    NULL,
+    map_zone_region        VARCHAR(100)  NULL,
     map_zone_county        VARCHAR(100)  NULL,
     map_zone_municipality  VARCHAR(150)  NULL,
     map_zone_code          VARCHAR(20)   NULL,
@@ -230,19 +233,22 @@ CREATE TABLE map_zone
     map_zone_source        VARCHAR(255)  NULL,
     map_zone_shape         GEOMETRY      NOT NULL SRID 4326,
     map_zone_stamp         DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
-    map_zone_key           VARCHAR(280)  GENERATED ALWAYS AS (CONCAT_WS('|', map_zone_level, map_zone_country,
-                               COALESCE(map_zone_state, ''), COALESCE(map_zone_county, ''),
+    map_zone_key           VARCHAR(400)  GENERATED ALWAYS AS (CONCAT_WS('|', map_zone_level, map_zone_country,
+                               COALESCE(map_zone_state, ''), COALESCE(map_zone_region, ''), COALESCE(map_zone_county, ''),
                                COALESCE(map_zone_municipality, ''))) STORED NOT NULL,
     CONSTRAINT PK_map_zone PRIMARY KEY (map_zone_id),
     UNIQUE KEY UK_map_zone (map_zone_key),
     KEY IX_map_zone_place (map_zone_country, map_zone_state, map_zone_level),
     SPATIAL INDEX SIDX_map_zone (map_zone_shape),
     CONSTRAINT CK_map_zone_level CHECK (
-           (map_zone_level = 'country' AND map_zone_state IS NULL AND map_zone_county IS NULL
-                AND map_zone_municipality IS NULL)
-        OR (map_zone_level = 'state' AND map_zone_state IS NOT NULL AND map_zone_county IS NULL
-                AND map_zone_municipality IS NULL)
-        OR (map_zone_level = 'county' AND map_zone_state IS NOT NULL AND map_zone_county IS NOT NULL
-                AND map_zone_municipality IS NULL)
-        OR (map_zone_level = 'municipality' AND map_zone_state IS NOT NULL AND map_zone_municipality IS NOT NULL))
+           (map_zone_level = 'country' AND map_zone_state IS NULL AND map_zone_region IS NULL
+                AND map_zone_county IS NULL AND map_zone_municipality IS NULL)
+        OR (map_zone_level = 'state' AND map_zone_state IS NOT NULL AND map_zone_region IS NULL
+                AND map_zone_county IS NULL AND map_zone_municipality IS NULL)
+        OR (map_zone_level = 'region' AND map_zone_state IS NOT NULL AND map_zone_region IS NOT NULL
+                AND map_zone_county IS NULL AND map_zone_municipality IS NULL)
+        OR (map_zone_level = 'county' AND map_zone_state IS NOT NULL AND map_zone_region IS NULL
+                AND map_zone_county IS NOT NULL AND map_zone_municipality IS NULL)
+        OR (map_zone_level = 'municipality' AND map_zone_state IS NOT NULL AND map_zone_region IS NULL
+                AND map_zone_municipality IS NOT NULL))
 ) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
