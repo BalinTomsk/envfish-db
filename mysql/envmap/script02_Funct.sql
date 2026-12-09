@@ -570,10 +570,11 @@ END //
 
 -- ------------------------------------------------------------------------------------------------------------
 -- fn_map_zone_list_json: the administrative areas (map_zone) of a country / state, WITHOUT the shape, ordered by
--- country, state, level (country, state, county, municipality), county, municipality. Every filter is optional
--- (NULL = any): p_country, p_state, p_level ('country' / 'state' / 'county' / 'municipality'), p_county (exact name,
--- e.g. the municipalities of one county), p_query (part of the name, county or municipality). At most p_limit rows
--- (NULL = 500, capped at 5000). Returns [{"id","level","country","state","county","municipality","code","name",
+-- country, state, level (country, state, region, county, municipality), region, county, municipality. Every filter
+-- is optional (NULL = any): p_country, p_state, p_level ('country' / 'state' / 'region' / 'county' / 'municipality'),
+-- p_county (exact name, e.g. the municipalities of one county), p_query (part of the name, region, county or
+-- municipality). At most p_limit rows (NULL = 500, capped at 5000).
+-- Returns [{"id","level","country","state","region","county","municipality","code","name",
 -- "source","stamp","bbox":[west,south,east,north]}], [] when none.
 -- Caller: envmap service MySqlEnvmapStore.ListMapZonesAsync (MapZoneController.ListZones).
 -- ------------------------------------------------------------------------------------------------------------
@@ -592,23 +593,26 @@ BEGIN
     DECLARE v_query VARCHAR(160) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci
         DEFAULT CONCAT('%', REPLACE(REPLACE(REPLACE(TRIM(p_query), '\\', '\\\\'), '%', '\\%'), '_', '\\_'), '%');
     SELECT JSON_ARRAYAGG(JSON_OBJECT('id', z.map_zone_id, 'level', z.map_zone_level, 'country', z.map_zone_country,
-                                     'state', z.map_zone_state, 'county', z.map_zone_county,
+                                     'state', z.map_zone_state, 'region', z.map_zone_region,
+                                     'county', z.map_zone_county,
                                      'municipality', z.map_zone_municipality, 'code', z.map_zone_code,
                                      'name', z.map_zone_name, 'source', z.map_zone_source,
                                      'stamp', DATE_FORMAT(z.map_zone_stamp, '%Y-%m-%dT%H:%i:%sZ'),
                                      'bbox', fn_regulation_zone_bbox(z.map_zone_shape)))
-           OVER (ORDER BY z.map_zone_country, z.map_zone_state, z.lvl, z.map_zone_county, z.map_zone_municipality
+           OVER (ORDER BY z.map_zone_country, z.map_zone_state, z.lvl, z.map_zone_region, z.map_zone_county,
+                          z.map_zone_municipality
                  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
       INTO v_list
-      FROM (SELECT m.*, FIELD(m.map_zone_level, 'country', 'state', 'county', 'municipality') AS lvl
+      FROM (SELECT m.*, FIELD(m.map_zone_level, 'country', 'state', 'region', 'county', 'municipality') AS lvl
               FROM map_zone m
              WHERE (p_country IS NULL OR m.map_zone_country = UPPER(p_country))
                AND (p_state IS NULL OR m.map_zone_state = UPPER(p_state))
                AND (p_level IS NULL OR m.map_zone_level = LOWER(p_level))
                AND (p_county IS NULL OR m.map_zone_county = TRIM(p_county))
                AND (NULLIF(TRIM(p_query), '') IS NULL OR m.map_zone_name LIKE v_query
-                    OR m.map_zone_county LIKE v_query OR m.map_zone_municipality LIKE v_query)
-             ORDER BY m.map_zone_country, m.map_zone_state, lvl, m.map_zone_county, m.map_zone_municipality
+                    OR m.map_zone_region LIKE v_query OR m.map_zone_county LIKE v_query OR m.map_zone_municipality LIKE v_query)
+             ORDER BY m.map_zone_country, m.map_zone_state, lvl, m.map_zone_region, m.map_zone_county,
+                      m.map_zone_municipality
              LIMIT v_limit) z
      LIMIT 1;
     RETURN COALESCE(v_list, JSON_ARRAY());
@@ -627,7 +631,7 @@ BEGIN
     RETURN (SELECT JSON_OBJECT('type', 'Feature', 'id', z.map_zone_id,
                                'properties', JSON_OBJECT('id', z.map_zone_id, 'level', z.map_zone_level,
                                    'country', z.map_zone_country, 'state', z.map_zone_state,
-                                   'county', z.map_zone_county, 'municipality', z.map_zone_municipality,
+                                   'region', z.map_zone_region, 'county', z.map_zone_county, 'municipality', z.map_zone_municipality,
                                    'code', z.map_zone_code, 'name', z.map_zone_name, 'source', z.map_zone_source,
                                    'stamp', DATE_FORMAT(z.map_zone_stamp, '%Y-%m-%dT%H:%i:%sZ'),
                                    'bbox', fn_regulation_zone_bbox(z.map_zone_shape)),
@@ -637,7 +641,7 @@ END //
 
 -- ------------------------------------------------------------------------------------------------------------
 -- fn_map_zone_at_json: every administrative area whose shape contains the point (p_lon, p_lat), as the items of
--- fn_map_zone_list_json, ordered country, state, county, municipality (so a point in Bibb County, Alabama gives the
+-- fn_map_zone_list_json, ordered country, state, region, county, municipality (so a point in Bibb County, Alabama gives the
 -- US, AL and Bibb rows that are stored). p_country / p_level (NULL = any) narrow it. NULL when the point is outside
 -- lon -180..180 / lat -90..90; [] when no area contains it.
 -- Caller: envmap service MySqlEnvmapStore.MapZonesAtAsync (MapZoneController.ZonesAt).
@@ -656,14 +660,15 @@ BEGIN
     END IF;
     SET v_point = ST_PointFromText(CONCAT('POINT(', p_lon, ' ', p_lat, ')'), 4326, 'axis-order=long-lat');
     SELECT JSON_ARRAYAGG(JSON_OBJECT('id', z.map_zone_id, 'level', z.map_zone_level, 'country', z.map_zone_country,
-                                     'state', z.map_zone_state, 'county', z.map_zone_county,
+                                     'state', z.map_zone_state, 'region', z.map_zone_region,
+                                     'county', z.map_zone_county,
                                      'municipality', z.map_zone_municipality, 'code', z.map_zone_code,
                                      'name', z.map_zone_name, 'source', z.map_zone_source,
                                      'stamp', DATE_FORMAT(z.map_zone_stamp, '%Y-%m-%dT%H:%i:%sZ'),
                                      'bbox', fn_regulation_zone_bbox(z.map_zone_shape)))
            OVER (ORDER BY z.map_zone_country, z.map_zone_state,
-                          FIELD(z.map_zone_level, 'country', 'state', 'county', 'municipality'),
-                          z.map_zone_county, z.map_zone_municipality
+                          FIELD(z.map_zone_level, 'country', 'state', 'region', 'county', 'municipality'),
+                          z.map_zone_region, z.map_zone_county, z.map_zone_municipality
                  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
       INTO v_list
       FROM map_zone z
