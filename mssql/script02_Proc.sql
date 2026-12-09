@@ -858,7 +858,7 @@ GO
 --                   and adds fish_location for its stations; a shared one keeps the survivor's row; lake_bytefish follows
 --   Lake_State    : a month the survivor has keeps its values and fills NULLs; other months move
 --   Lake.line_m   : the larger of the two (gen_line_m.py later sets it from envmap's merged shapes)
---   other tables  : WaterStation, spot, fish_spot, user_spot, catch_memo, catch_pending_fish, zone_regulations,
+--   other tables  : WaterStation, spot, fish_spot, user_spot, catch_memo, lake_comment, catch_pending_fish, zone_regulations,
 --                   regulations, fish_record, fish_Rule, lake_image (duplicates of a survivor row are dropped where a
 --                   unique key would refuse them)
 -- Not here, two MySQL halves to run after this merge with the same water bodies:
@@ -1056,6 +1056,7 @@ BEGIN TRY
     UPDATE dbo.fish_spot          SET lake_id = @toLake                    WHERE lake_id = @fromLake;
     UPDATE dbo.user_spot          SET user_spot_lake_id = @toLake          WHERE user_spot_lake_id = @fromLake;
     UPDATE dbo.catch_memo         SET catch_memo_lake_id = @toLake         WHERE catch_memo_lake_id = @fromLake;
+    UPDATE dbo.lake_comment       SET lake_comment_lakeid = @toLake        WHERE lake_comment_lakeid = @fromLake;
     UPDATE dbo.catch_pending_fish SET catch_pending_fish_lake_id = @toLake WHERE catch_pending_fish_lake_id = @fromLake;
     UPDATE dbo.zone_regulations   SET lake_id = @toLake                    WHERE lake_id = @fromLake;
     UPDATE dbo.fish_Rule          SET lake_id = @toLake                    WHERE lake_id = @fromLake;
@@ -3696,6 +3697,89 @@ BEGIN
     WHERE catch_memo_comment_id = @comment_id
       AND catch_memo_comment_deleted = 0
       AND ( @is_admin = 1 OR catch_memo_comment_userid = @userid );
+END
+GO
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_lake_comment_add' AND type = 'P')
+    DROP PROCEDURE dbo.sp_lake_comment_add
+GO
+-- sp_lake_comment_add : @userid posts @text (trimmed, 1-2000 characters) on water body @lake. @result: 1 added
+-- (@comment_id = the new v7 id), -1 the account already posted 50 comments this UTC day, -2 empty or too long text
+-- or no account, -3 @lake is not a water body. Nothing is stored unless 1.
+-- Called by: docapi RiverCommentController POST /api/v1/river/comments/{guid} (envfish-droid water-body "Comments").
+CREATE OR ALTER PROCEDURE dbo.sp_lake_comment_add
+    @lake       UNIQUEIDENTIFIER,
+    @userid     UNIQUEIDENTIFIER,
+    @text       NVARCHAR(MAX),
+    @comment_id UNIQUEIDENTIFIER OUTPUT,
+    @result     INT OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET @comment_id = NULL;
+    DECLARE @t NVARCHAR(MAX) = LTRIM(RTRIM(@text));
+    IF @userid IS NULL OR @t IS NULL OR LEN(@t) = 0 OR LEN(@t) > 2000
+    BEGIN
+        SET @result = -2;
+        RETURN;
+    END
+    IF NOT EXISTS (SELECT 1 FROM dbo.lake WHERE lake_id = @lake)
+    BEGIN
+        SET @result = -3;
+        RETURN;
+    END
+    DECLARE @dayStart DATETIME2 = CAST(CAST(SYSUTCDATETIME() AS date) AS datetime2);
+    IF (SELECT COUNT(*) FROM dbo.lake_comment
+         WHERE lake_comment_userid = @userid AND lake_comment_created >= @dayStart) >= 50
+    BEGIN
+        SET @result = -1;
+        RETURN;
+    END
+    DECLARE @new_id UNIQUEIDENTIFIER;
+    EXEC dbo.sp_NewGuidV7 @new_id OUTPUT;
+    INSERT INTO dbo.lake_comment (lake_comment_id, lake_comment_lakeid, lake_comment_userid, lake_comment_text)
+    VALUES (@new_id, @lake, @userid, @t);
+    SET @comment_id = @new_id;
+    SET @result = 1;
+END
+GO
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_lake_comment_delete' AND type = 'P')
+    DROP PROCEDURE dbo.sp_lake_comment_delete
+GO
+-- sp_lake_comment_delete : SOFT-delete comment @comment_id on water body @lake (the row and text stay, the list leaves
+-- it out). Its author may delete it, an admin (@is_admin = 1) any. @result: 1 deleted, 0 no such comment on that water
+-- body (or already deleted), -1 written by another account.
+-- Called by: docapi RiverCommentController PATCH /api/v1/river/comments/{guid}/{commentId} (envfish-droid "Comments").
+CREATE OR ALTER PROCEDURE dbo.sp_lake_comment_delete
+    @lake       UNIQUEIDENTIFIER,
+    @comment_id UNIQUEIDENTIFIER,
+    @userid     UNIQUEIDENTIFIER,
+    @is_admin   BIT,
+    @result     INT OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @author UNIQUEIDENTIFIER = (SELECT lake_comment_userid FROM dbo.lake_comment
+                                          WHERE lake_comment_id = @comment_id AND lake_comment_lakeid = @lake
+                                            AND lake_comment_deleted = 0);
+    IF @author IS NULL
+    BEGIN
+        SET @result = 0;
+        RETURN;
+    END
+    IF ISNULL(@is_admin, 0) = 0 AND (@userid IS NULL OR @author <> @userid)
+    BEGIN
+        SET @result = -1;
+        RETURN;
+    END
+    UPDATE dbo.lake_comment SET lake_comment_deleted = 1
+     WHERE lake_comment_id = @comment_id AND lake_comment_deleted = 0;
+    SET @result = CASE WHEN @@ROWCOUNT = 1 THEN 1 ELSE 0 END;
 END
 GO
 
