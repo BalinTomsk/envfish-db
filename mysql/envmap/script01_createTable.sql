@@ -176,6 +176,9 @@ CREATE TABLE lake_doc
 --   regulation_zone_zone is the zone number stored in MSSQL dbo.Tributaries.zone and dbo.regulations.zone_id, so a
 --   zone of a source / mouth point is found by ST_Contains on this shape (the add-zone skill does it). One row per
 --   (country, state, zone): sub-zones that share a number (Quebec) are one MULTIPOLYGON.
+--   Shapes MAY overlap (border waters: an Ontario FMZ and a New York DEC region on Lake Ontario; a special area on a
+--   regular zone). Nothing refuses an overlap: fn_regulation_zone_at_json returns every zone at a point (filter by the
+--   point's country / state), fn_regulation_zone_overlaps_json reports them.
 --   country: 'CA' / 'US'; state: the province / state code ('ON', 'AL'), upper case as dbo.Tributaries.state.
 --   regulation_zone_shape: POLYGON or MULTIPOLYGON, SRID 4326 (axis order: see Lake_Shape), written from GeoJSON
 --   (ST_GeomFromGeoJSON, x = longitude) and read back with ST_AsGeoJSON. The SPATIAL index serves point lookups.

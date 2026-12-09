@@ -497,4 +497,75 @@ BEGIN
               FROM regulation_zone z WHERE z.regulation_zone_id = p_zone_id);
 END //
 
+-- ------------------------------------------------------------------------------------------------------------
+-- fn_regulation_zone_at_json: every regulation zone whose shape contains the point (p_lon, p_lat), as the items of
+-- fn_regulation_zone_list_json, ordered by country, state, zone. Zones may overlap (a border lake is in an Ontario FMZ
+-- and a New York DEC region; a special area lies on a regular zone), so this returns ALL of them and never picks one.
+-- p_country / p_state (NULL = any) narrow it to one jurisdiction, as dbo.Tributaries.state does for a source / mouth.
+-- NULL when the point is outside lon -180..180 / lat -90..90; [] when no zone contains it.
+-- Caller: envmap service MySqlEnvmapStore.RegulationZonesAtAsync (RegulationZoneController.ZonesAt).
+-- ------------------------------------------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS fn_regulation_zone_at_json //
+CREATE FUNCTION fn_regulation_zone_at_json(p_country CHAR(2) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+                                           p_state VARCHAR(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+                                           p_lon DOUBLE, p_lat DOUBLE)
+RETURNS JSON
+READS SQL DATA
+BEGIN
+    DECLARE v_point POINT;
+    DECLARE v_list JSON DEFAULT NULL;
+    IF p_lon IS NULL OR p_lat IS NULL OR p_lon NOT BETWEEN -180 AND 180 OR p_lat NOT BETWEEN -90 AND 90 THEN
+        RETURN NULL;
+    END IF;
+    SET v_point = ST_PointFromText(CONCAT('POINT(', p_lon, ' ', p_lat, ')'), 4326, 'axis-order=long-lat');
+    SELECT JSON_ARRAYAGG(JSON_OBJECT('id', z.regulation_zone_id, 'country', z.regulation_zone_country,
+                                     'state', z.regulation_zone_state, 'zone', z.regulation_zone_zone,
+                                     'name', z.regulation_zone_name, 'source', z.regulation_zone_source,
+                                     'stamp', DATE_FORMAT(z.regulation_zone_stamp, '%Y-%m-%dT%H:%i:%sZ'),
+                                     'bbox', fn_regulation_zone_bbox(z.regulation_zone_shape)))
+           OVER (ORDER BY z.regulation_zone_country, z.regulation_zone_state, z.regulation_zone_zone
+                 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+      INTO v_list
+      FROM regulation_zone z
+     WHERE MBRContains(z.regulation_zone_shape, v_point)
+       AND ST_Contains(z.regulation_zone_shape, v_point)
+       AND (p_country IS NULL OR z.regulation_zone_country = UPPER(p_country))
+       AND (p_state IS NULL OR z.regulation_zone_state = UPPER(p_state))
+     LIMIT 1;
+    RETURN COALESCE(v_list, JSON_ARRAY());
+END //
+
+-- ------------------------------------------------------------------------------------------------------------
+-- fn_regulation_zone_overlaps_json: the other zones whose shape shares area with zone p_zone_id (they overlap, or
+-- one contains the other), any country or state: [{"id","country","state","zone","name"}], [] when none, NULL when
+-- the id is unknown. Neighbours that only share a border line do not count. Overlaps are allowed (border waters,
+-- special areas); this only reports them. Caller: envmap service MySqlEnvmapStore.RegulationZoneOverlapsAsync
+-- (RegulationZoneController.CreateZone / UpdateZone, the "overlaps" warning).
+-- ------------------------------------------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS fn_regulation_zone_overlaps_json //
+CREATE FUNCTION fn_regulation_zone_overlaps_json(p_zone_id INT)
+RETURNS JSON
+READS SQL DATA
+BEGIN
+    DECLARE v_shape GEOMETRY DEFAULT NULL;
+    DECLARE v_list JSON DEFAULT NULL;
+    SELECT regulation_zone_shape INTO v_shape FROM regulation_zone WHERE regulation_zone_id = p_zone_id;
+    IF v_shape IS NULL THEN
+        RETURN NULL;
+    END IF;
+    SELECT JSON_ARRAYAGG(JSON_OBJECT('id', o.regulation_zone_id, 'country', o.regulation_zone_country,
+                                     'state', o.regulation_zone_state, 'zone', o.regulation_zone_zone,
+                                     'name', o.regulation_zone_name))
+           OVER (ORDER BY o.regulation_zone_country, o.regulation_zone_state, o.regulation_zone_zone
+                 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+      INTO v_list
+      FROM regulation_zone o
+     WHERE o.regulation_zone_id <> p_zone_id
+       AND MBRIntersects(o.regulation_zone_shape, v_shape)
+       AND (ST_Overlaps(o.regulation_zone_shape, v_shape) OR ST_Contains(o.regulation_zone_shape, v_shape)
+            OR ST_Within(o.regulation_zone_shape, v_shape))
+     LIMIT 1;
+    RETURN COALESCE(v_list, JSON_ARRAY());
+END //
+
 DELIMITER ;
