@@ -300,4 +300,120 @@ BEGIN
     SET p_status = IF(ROW_COUNT() > 0, 'deleted', 'not_found');
 END //
 
+-- ------------------------------------------------------------------------------------------------------------
+-- sp_regulation_zone_insert: adds the shape of one regulation zone. country / state are stored upper case, name and
+-- source trimmed ('' = NULL). p_status: 'created' (p_zone_id = new id), 'duplicate' (the zone of this country and
+-- state is already stored: p_zone_id = its id, nothing written) or 'invalid_shape' (p_zone_id NULL).
+-- Caller: envmap service MySqlEnvmapStore.InsertRegulationZoneAsync (RegulationZoneController.CreateZone).
+-- ------------------------------------------------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS sp_regulation_zone_insert //
+CREATE PROCEDURE sp_regulation_zone_insert(
+    IN  p_country   CHAR(2) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_state     VARCHAR(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_zone      INT,
+    IN  p_name      VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_source    VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_geojson   LONGTEXT,
+    OUT p_zone_id   INT,
+    OUT p_status    VARCHAR(16))
+BEGIN
+    DECLARE v_shape GEOMETRY DEFAULT NULL;
+    SET p_zone_id = NULL, p_status = NULL;
+    IF NULLIF(TRIM(p_country), '') IS NULL OR NULLIF(TRIM(p_state), '') IS NULL OR p_zone IS NULL
+       OR p_geojson IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'sp_regulation_zone_insert: country, state, zone and shape are required';
+    END IF;
+
+    SELECT regulation_zone_id INTO p_zone_id FROM regulation_zone
+     WHERE regulation_zone_country = UPPER(TRIM(p_country)) AND regulation_zone_state = UPPER(TRIM(p_state))
+       AND regulation_zone_zone = p_zone
+     LIMIT 1;
+    IF p_zone_id IS NOT NULL THEN
+        SET p_status = 'duplicate';
+    ELSE
+        SET v_shape = fn_regulation_zone_shape(p_geojson);
+        IF v_shape IS NULL THEN
+            SET p_status = 'invalid_shape';
+        ELSE
+            INSERT INTO regulation_zone (regulation_zone_country, regulation_zone_state, regulation_zone_zone,
+                                         regulation_zone_name, regulation_zone_source, regulation_zone_shape)
+            VALUES (UPPER(TRIM(p_country)), UPPER(TRIM(p_state)), p_zone, NULLIF(TRIM(p_name), ''),
+                    NULLIF(TRIM(p_source), ''), v_shape);
+            SET p_zone_id = LAST_INSERT_ID(), p_status = 'created';
+        END IF;
+    END IF;
+END //
+
+-- ------------------------------------------------------------------------------------------------------------
+-- sp_regulation_zone_update: changes one regulation zone. A NULL argument keeps the stored value; for name and source
+-- '' clears it. A new shape replaces the stored one and sets the stamp to now. p_status: 'updated', 'not_found',
+-- 'duplicate' (the new country / state / zone is another row's) or 'invalid_shape'; nothing is written unless
+-- 'updated'. Caller: envmap service MySqlEnvmapStore.UpdateRegulationZoneAsync (RegulationZoneController.UpdateZone).
+-- ------------------------------------------------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS sp_regulation_zone_update //
+CREATE PROCEDURE sp_regulation_zone_update(
+    IN  p_zone_id   INT,
+    IN  p_country   CHAR(2) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_state     VARCHAR(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_zone      INT,
+    IN  p_name      VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_source    VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_geojson   LONGTEXT,
+    OUT p_status    VARCHAR(16))
+proc_body: BEGIN
+    DECLARE v_country CHAR(2) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+    DECLARE v_state VARCHAR(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+    DECLARE v_zone INT;
+    DECLARE v_shape GEOMETRY DEFAULT NULL;
+    SET p_status = NULL;
+
+    SELECT regulation_zone_country, regulation_zone_state, regulation_zone_zone INTO v_country, v_state, v_zone
+      FROM regulation_zone WHERE regulation_zone_id = p_zone_id;
+    IF v_country IS NULL THEN
+        SET p_status = 'not_found';
+        LEAVE proc_body;
+    END IF;
+    SET v_country = COALESCE(UPPER(NULLIF(TRIM(p_country), '')), v_country),
+        v_state = COALESCE(UPPER(NULLIF(TRIM(p_state), '')), v_state),
+        v_zone = COALESCE(p_zone, v_zone);
+    IF EXISTS (SELECT 1 FROM regulation_zone
+                WHERE regulation_zone_country = v_country AND regulation_zone_state = v_state
+                  AND regulation_zone_zone = v_zone AND regulation_zone_id <> p_zone_id) THEN
+        SET p_status = 'duplicate';
+        LEAVE proc_body;
+    END IF;
+    IF p_geojson IS NOT NULL THEN
+        SET v_shape = fn_regulation_zone_shape(p_geojson);
+        IF v_shape IS NULL THEN
+            SET p_status = 'invalid_shape';
+            LEAVE proc_body;
+        END IF;
+    END IF;
+
+    UPDATE regulation_zone
+       SET regulation_zone_country = v_country,
+           regulation_zone_state = v_state,
+           regulation_zone_zone = v_zone,
+           regulation_zone_name = IF(p_name IS NULL, regulation_zone_name, NULLIF(TRIM(p_name), '')),
+           regulation_zone_source = IF(p_source IS NULL, regulation_zone_source, NULLIF(TRIM(p_source), '')),
+           regulation_zone_shape = COALESCE(v_shape, regulation_zone_shape),
+           regulation_zone_stamp = IF(v_shape IS NULL, regulation_zone_stamp, UTC_TIMESTAMP(6))
+     WHERE regulation_zone_id = p_zone_id;
+    SET p_status = 'updated';
+END //
+
+-- ------------------------------------------------------------------------------------------------------------
+-- sp_regulation_zone_delete: deletes one regulation zone. p_status: 'deleted' or 'not_found'.
+-- Caller: envmap service MySqlEnvmapStore.DeleteRegulationZoneAsync (RegulationZoneController.DeleteZone).
+-- ------------------------------------------------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS sp_regulation_zone_delete //
+CREATE PROCEDURE sp_regulation_zone_delete(
+    IN  p_zone_id INT,
+    OUT p_status  VARCHAR(16))
+BEGIN
+    DELETE FROM regulation_zone WHERE regulation_zone_id = p_zone_id;
+    SET p_status = IF(ROW_COUNT() > 0, 'deleted', 'not_found');
+END //
+
 DELIMITER ;

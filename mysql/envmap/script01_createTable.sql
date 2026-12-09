@@ -168,3 +168,33 @@ CREATE TABLE lake_doc
     UNIQUE KEY UK_lake_doc (lake_id, lake_doc_hash),
     CONSTRAINT CK_lake_doc_size CHECK (lake_doc_size > 0)
 ) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- regulation_zone: the boundary polygon of one fishing-regulation zone (an Ontario FMZ, a BC management unit, a New
+--   York DEC region, ...). envmap-only (not in MSSQL), added 2026-12-09; the envmap service is its only writer
+--   (sp_regulation_zone_insert / _update / _delete), admin callers only (docapi checks the role).
+--   regulation_zone_zone is the zone number stored in MSSQL dbo.Tributaries.zone and dbo.regulations.zone_id, so a
+--   zone of a source / mouth point is found by ST_Contains on this shape (the add-zone skill does it). One row per
+--   (country, state, zone): sub-zones that share a number (Quebec) are one MULTIPOLYGON.
+--   Shapes MAY overlap (border waters: an Ontario FMZ and a New York DEC region on Lake Ontario; a special area on a
+--   regular zone). Nothing refuses an overlap: fn_regulation_zone_at_json returns every zone at a point (filter by the
+--   point's country / state), fn_regulation_zone_overlaps_json reports them.
+--   country: 'CA' / 'US'; state: the province / state code ('ON', 'AL'), upper case as dbo.Tributaries.state.
+--   regulation_zone_shape: POLYGON or MULTIPOLYGON, SRID 4326 (axis order: see Lake_Shape), written from GeoJSON
+--   (ST_GeomFromGeoJSON, x = longitude) and read back with ST_AsGeoJSON. The SPATIAL index serves point lookups.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE regulation_zone
+(
+    regulation_zone_id       INT           NOT NULL AUTO_INCREMENT,
+    regulation_zone_country  CHAR(2)       NOT NULL,
+    regulation_zone_state    VARCHAR(3)    NOT NULL,
+    regulation_zone_zone     INT           NOT NULL,
+    regulation_zone_name     VARCHAR(255)  NULL,
+    regulation_zone_source   VARCHAR(255)  NULL,
+    regulation_zone_shape    GEOMETRY      NOT NULL SRID 4326,
+    regulation_zone_stamp    DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_regulation_zone PRIMARY KEY (regulation_zone_id),
+    UNIQUE KEY UK_regulation_zone (regulation_zone_country, regulation_zone_state, regulation_zone_zone),
+    SPATIAL INDEX SIDX_regulation_zone (regulation_zone_shape),
+    CONSTRAINT CK_regulation_zone_zone CHECK (regulation_zone_zone BETWEEN 1 AND 9999)
+) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
