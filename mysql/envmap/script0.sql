@@ -10,6 +10,9 @@
 --                    envmap service through sp_lake_doc_insert / sp_lake_doc_delete (2026-12-07)
 --   regulation_zone - boundary polygon of one fishing-regulation zone per (country, state, zone), written only by
 --                    the envmap service (admin callers) through sp_regulation_zone_insert / _update / _delete (2026-12-09)
+--   map_zone       - boundary polygon of one administrative area (country, state / province, county, municipality)
+--                    that fishing regulations name, written only by the envmap service (admin callers) through
+--                    sp_map_zone_insert / _update / _delete (2026-12-09)
 -- MSSQL envionx stays the MASTER of Lake_Shape, lake_dam and lake_waterfall: envmap is filled from it (load_from_mssql.md).
 -- lake_map is the exception since 2026-12-03: the envmap service writes it through sp_lake_map_insert/update/delete
 -- (script02_Proc.sql), so envmap is its master on the new path.
