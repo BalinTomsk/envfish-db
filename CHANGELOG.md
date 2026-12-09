@@ -2,6 +2,10 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+## 2026-12-08 — staged native portal footer counter
+
+Added read-only fn_portal_footer_counter for FishFind.PortalServices.SqlPortalFooterCounter.ReadAsync, preserving original raw text and empty missing/null behavior. Five failing-first/local rollback tests pass. User authorized versioned source/local testing only; no production changes. See mssql/PORTAL_FOOTER_CONTRACT.md.
+
 - 2026-12-07: **envmap: documents of a water body (`lake_doc`).** New envmap-only table `lake_doc` (one file per row,
   unique per (lake_id, SHA1(bytes)), `lake_doc_size` kept so the list never reads the bytes; tablespace `envmap`), read
   by `fn_lake_doc_list_json` / `fn_lake_doc_file_part` and written by `sp_lake_doc_insert` (`created` / `existing`;
