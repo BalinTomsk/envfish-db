@@ -1862,6 +1862,119 @@ BEGIN
 END
 GO
 --------------------------------------------------------------------------------------------------------------------------------------------------
+--     SELECT dbo.fn_fish_waters_near_json('2CFFB500-3E59-4120-9460-055856E9AC5C', 43.4643, -80.5204, 50, 50);   -- Walleye near Waterloo, ON
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_fish_waters_near_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_fish_waters_near_json
+GO
+-- fn_fish_waters_near_json : the water bodies where one fish species is recorded, within a radius of a point, nearest
+-- first. Called by: efj-backend docapi JdbcFishQueryRepository.watersNear (GET /api/v1/fish/{guid}/near, the
+-- envfish-droid "Best water for this fish near me" list, P3-04).
+--   @fish_id   - the species (dbo.fish.fish_id); NULL -> NULL
+--   @lat/@lon  - the point; outside -90..90 / -180..180 or NULL -> NULL
+--   @radius_km - NULL -> 50, clamped to 1..200
+--   @limit     - items returned, NULL -> 50, clamped to 1..100. `total` counts every water body in the radius.
+-- Distance: great-circle km to the nearest of the water body's source (Tributaries side 16), mouth (side 32) and linked
+-- water stations (dbo.WaterStation.lakeId: a station lies on its water body, so a long river that passes the point
+-- counts there, not at its far ends as in dbo.fn_lakes_near_json); a water body with none of these points is left out. The points are found first in a
+-- lat/lon box (IDX_Tributaries_DEF; WaterStation's ~12k rows scanned), then the species is checked on lake_fish's key, so the cost follows the box, not
+-- the species' range. Probability = the water body's highest lake_fish row for the species (as fn_fish_water_bodies_json).
+-- `sids` = the WaterStation sids linked to the water body (the forecast stations' `sid`), [] when none.
+-- Returns {"fishId","lat","lon","radiusKm","limit","total","items":[{"lakeId","lakeName","altName","locType","country",
+--          "state","probability","distanceKm","sids":[n]}]}, nearest first, then higher probability, then by name.
+CREATE FUNCTION dbo.fn_fish_waters_near_json( @fish_id uniqueidentifier, @lat float, @lon float
+                                            , @radius_km float, @limit int )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    IF @fish_id IS NULL OR @lat IS NULL OR @lon IS NULL OR @lat < -90 OR @lat > 90 OR @lon < -180 OR @lon > 180
+        RETURN NULL;
+    SET @radius_km = CASE WHEN @radius_km IS NULL THEN 50 WHEN @radius_km < 1 THEN 1 WHEN @radius_km > 200 THEN 200
+                          ELSE @radius_km END;
+    SET @limit = CASE WHEN @limit IS NULL THEN 50 WHEN @limit < 1 THEN 1 WHEN @limit > 100 THEN 100 ELSE @limit END;
+
+    DECLARE @p geography = geography::Point(@lat, @lon, 4326);
+    DECLARE @dlat float = @radius_km / 111.0;
+    DECLARE @coslat float = COS(RADIANS(@lat));
+    DECLARE @dlon float = CASE WHEN @coslat < 0.01 THEN 180 ELSE @radius_km / (111.0 * @coslat) END;
+
+    DECLARE @hit TABLE ( lake_id uniqueidentifier NOT NULL PRIMARY KEY, km float NOT NULL, probability int NOT NULL );
+
+    -- 1. the source/mouth and linked-station points in the box whose water body holds the species (no geography yet)
+    DECLARE @pt TABLE ( lake_id uniqueidentifier NOT NULL, lat float NOT NULL, lon float NOT NULL );
+    INSERT INTO @pt (lake_id, lat, lon)
+    SELECT t.Main_Lake_id, t.lat, t.lon
+      FROM dbo.Tributaries t
+     WHERE t.side IN (16, 32)
+       AND t.lat BETWEEN @lat - @dlat AND @lat + @dlat
+       AND t.lon BETWEEN @lon - @dlon AND @lon + @dlon
+       AND t.lat BETWEEN -90 AND 90 AND t.lon BETWEEN -180 AND 180
+       AND EXISTS (SELECT 1 FROM dbo.lake_fish lf WHERE lf.lake_Id = t.Main_Lake_id AND lf.fish_Id = @fish_id)
+    UNION ALL
+    -- a station linked to the water body lies on it: a long river passing the point counts there, not at its ends
+    SELECT w.lakeId, w.lat, w.lon
+      FROM dbo.WaterStation w
+     WHERE w.lakeId IS NOT NULL
+       AND w.lat BETWEEN @lat - @dlat AND @lat + @dlat
+       AND w.lon BETWEEN @lon - @dlon AND @lon + @dlon
+       AND w.lat BETWEEN -90 AND 90 AND w.lon BETWEEN -180 AND 180
+       AND EXISTS (SELECT 1 FROM dbo.lake_fish lf WHERE lf.lake_Id = w.lakeId AND lf.fish_Id = @fish_id);
+
+    -- 2. distance to the nearer end, then the radius; probability = the best row
+    INSERT INTO @hit (lake_id, km, probability)
+    SELECT d.lake_id, d.km
+         , (SELECT MAX(lf.probability) FROM dbo.lake_fish lf WHERE lf.lake_Id = d.lake_id AND lf.fish_Id = @fish_id)
+      FROM ( SELECT p.lake_id, MIN(@p.STDistance(geography::Point(p.lat, p.lon, 4326))) / 1000.0 AS km
+               FROM @pt p GROUP BY p.lake_id ) d
+     WHERE d.km <= @radius_km;
+
+    DECLARE @top TABLE ( lake_id uniqueidentifier NOT NULL PRIMARY KEY, km float NOT NULL, probability int NOT NULL
+                       , ord int NOT NULL );
+    INSERT INTO @top (lake_id, km, probability, ord)
+    SELECT TOP (@limit) h.lake_id, h.km, h.probability
+         , ROW_NUMBER() OVER (ORDER BY h.km, h.probability DESC, l.lake_name, h.lake_id)
+      FROM @hit h
+      JOIN dbo.lake l ON l.lake_id = h.lake_id
+     ORDER BY h.km, h.probability DESC, l.lake_name, h.lake_id;
+
+    -- the linked stations in one pass (WaterStation has no lakeId index; one scan beats one per item)
+    DECLARE @st TABLE ( lake_id uniqueidentifier NOT NULL, sid int NOT NULL, PRIMARY KEY (lake_id, sid) );
+    INSERT INTO @st (lake_id, sid)
+    SELECT DISTINCT w.lakeId, w.sid FROM dbo.WaterStation w JOIN @top t ON t.lake_id = w.lakeId;
+
+    RETURN (
+        SELECT @fish_id AS fishId
+             , CAST(ROUND(@lat, 5) AS decimal(9, 5)) AS lat
+             , CAST(ROUND(@lon, 5) AS decimal(10, 5)) AS lon
+             , CAST(ROUND(@radius_km, 1) AS decimal(5, 1)) AS radiusKm
+             , @limit AS limit
+             , (SELECT COUNT(*) FROM @hit) AS total
+             , JSON_QUERY(ISNULL((
+                   SELECT t.lake_id                                   AS lakeId
+                        , l.lake_name                                 AS lakeName
+                        , CASE WHEN l.alt_name = l.lake_name THEN NULL ELSE l.alt_name END AS altName
+                        , l.locType                                   AS locType
+                        , loc.country                                 AS country
+                        , loc.state                                   AS state
+                        , t.probability                               AS probability
+                        , CAST(ROUND(t.km, 1) AS decimal(9, 1))       AS distanceKm
+                        , JSON_QUERY(ISNULL(( SELECT N'[' + STRING_AGG(CONVERT(nvarchar(12), w.sid), N',')
+                                                            WITHIN GROUP (ORDER BY w.sid) + N']'
+                                                FROM @st w WHERE w.lake_id = t.lake_id ), N'[]')) AS sids
+                     FROM @top t
+                     JOIN dbo.lake l ON l.lake_id = t.lake_id
+                     OUTER APPLY ( SELECT COALESCE(RTRIM(s.Country), RTRIM(m.Country)) AS country
+                                        , COALESCE(RTRIM(s.State),   RTRIM(m.State))   AS state
+                                     FROM (SELECT 1 AS one) x
+                                     LEFT JOIN dbo.Tributaries s ON s.Main_Lake_id = t.lake_id AND s.side = 16
+                                     LEFT JOIN dbo.Tributaries m ON m.Main_Lake_id = t.lake_id AND m.side = 32 ) loc
+                    ORDER BY t.ord
+                      FOR JSON PATH, INCLUDE_NULL_VALUES
+               ), N'[]')) AS items
+           FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+    );
+END
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_canadian_ids_json' AND xtype = 'FN')
     DROP FUNCTION dbo.fn_lake_canadian_ids_json
 GO
