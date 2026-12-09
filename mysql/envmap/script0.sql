@@ -5,9 +5,11 @@
 --   lake_dam       - dams linked to water bodies
 --   lake_waterfall - waterfalls linked to water bodies
 --   lake_map       - maps / documents attached to a water body (binary files)
--- and one envmap-only table:
+-- and envmap-only tables:
 --   lake_doc       - documents of a water body (PDF, Word, OpenDocument, RTF, plain text), written only by the
 --                    envmap service through sp_lake_doc_insert / sp_lake_doc_delete (2026-12-07)
+--   regulation_zone - boundary polygon of one fishing-regulation zone per (country, state, zone), written only by
+--                    the envmap service (admin callers) through sp_regulation_zone_insert / _update / _delete (2026-12-09)
 -- MSSQL envionx stays the MASTER of Lake_Shape, lake_dam and lake_waterfall: envmap is filled from it (load_from_mssql.md).
 -- lake_map is the exception since 2026-12-03: the envmap service writes it through sp_lake_map_insert/update/delete
 -- (script02_Proc.sql), so envmap is its master on the new path.
