@@ -416,4 +416,154 @@ BEGIN
     SET p_status = IF(ROW_COUNT() > 0, 'deleted', 'not_found');
 END //
 
+-- ------------------------------------------------------------------------------------------------------------
+-- sp_map_zone_insert: adds the shape of one administrative area. p_status: 'created' (p_zone_id = new id),
+-- 'duplicate' (the same level / country / state / county / municipality is stored: p_zone_id = its id, nothing
+-- written), 'invalid_level' (unknown level, or names that do not fit it) or 'invalid_shape' (p_zone_id NULL).
+-- Caller: envmap service MySqlEnvmapStore.InsertMapZoneAsync (MapZoneController.CreateZone).
+-- ------------------------------------------------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS sp_map_zone_insert //
+CREATE PROCEDURE sp_map_zone_insert(
+    IN  p_level        VARCHAR(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_country      CHAR(2) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_state        VARCHAR(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_county       VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_municipality VARCHAR(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_code         VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_name         VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_source       VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_geojson      LONGTEXT,
+    OUT p_zone_id      INT,
+    OUT p_status       VARCHAR(16))
+proc_body: BEGIN
+    DECLARE v_level VARCHAR(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT LOWER(TRIM(p_level));
+    DECLARE v_country CHAR(2) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT UPPER(NULLIF(TRIM(p_country), ''));
+    DECLARE v_state VARCHAR(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT UPPER(NULLIF(TRIM(p_state), ''));
+    DECLARE v_county VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULLIF(TRIM(p_county), '');
+    DECLARE v_muni VARCHAR(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULLIF(TRIM(p_municipality), '');
+    DECLARE v_shape GEOMETRY DEFAULT NULL;
+    SET p_zone_id = NULL, p_status = NULL;
+    IF v_country IS NULL OR p_geojson IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'sp_map_zone_insert: level, country and shape are required';
+    END IF;
+    IF NOT ((v_level = 'country' AND v_state IS NULL AND v_county IS NULL AND v_muni IS NULL)
+         OR (v_level = 'state' AND v_state IS NOT NULL AND v_county IS NULL AND v_muni IS NULL)
+         OR (v_level = 'county' AND v_state IS NOT NULL AND v_county IS NOT NULL AND v_muni IS NULL)
+         OR (v_level = 'municipality' AND v_state IS NOT NULL AND v_muni IS NOT NULL)) OR v_level IS NULL THEN
+        SET p_status = 'invalid_level';
+        LEAVE proc_body;
+    END IF;
+
+    SELECT map_zone_id INTO p_zone_id FROM map_zone
+     WHERE map_zone_key = CONCAT_WS('|', v_level, v_country, COALESCE(v_state, ''), COALESCE(v_county, ''),
+                                    COALESCE(v_muni, ''))
+     LIMIT 1;
+    IF p_zone_id IS NOT NULL THEN
+        SET p_status = 'duplicate';
+        LEAVE proc_body;
+    END IF;
+    SET v_shape = fn_regulation_zone_shape(p_geojson);
+    IF v_shape IS NULL THEN
+        SET p_status = 'invalid_shape';
+        LEAVE proc_body;
+    END IF;
+    INSERT INTO map_zone (map_zone_level, map_zone_country, map_zone_state, map_zone_county, map_zone_municipality,
+                          map_zone_code, map_zone_name, map_zone_source, map_zone_shape)
+    VALUES (v_level, v_country, v_state, v_county, v_muni, NULLIF(TRIM(p_code), ''), NULLIF(TRIM(p_name), ''),
+            NULLIF(TRIM(p_source), ''), v_shape);
+    SET p_zone_id = LAST_INSERT_ID(), p_status = 'created';
+END //
+
+-- ------------------------------------------------------------------------------------------------------------
+-- sp_map_zone_update: changes one administrative area. A NULL argument keeps the stored value; for state, county,
+-- municipality, code, name and source '' clears it (so a level change can drop a name). A new shape replaces the
+-- stored one and sets the stamp to now. p_status: 'updated', 'not_found', 'duplicate' (the new key is another row's),
+-- 'invalid_level' or 'invalid_shape'; nothing is written unless 'updated'.
+-- Caller: envmap service MySqlEnvmapStore.UpdateMapZoneAsync (MapZoneController.UpdateZone).
+-- ------------------------------------------------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS sp_map_zone_update //
+CREATE PROCEDURE sp_map_zone_update(
+    IN  p_zone_id      INT,
+    IN  p_level        VARCHAR(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_country      CHAR(2) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_state        VARCHAR(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_county       VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_municipality VARCHAR(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_code         VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_name         VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_source       VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+    IN  p_geojson      LONGTEXT,
+    OUT p_status       VARCHAR(16))
+proc_body: BEGIN
+    DECLARE v_found INT DEFAULT 0;
+    DECLARE v_level VARCHAR(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+    DECLARE v_country CHAR(2) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+    DECLARE v_state VARCHAR(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+    DECLARE v_county VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+    DECLARE v_muni VARCHAR(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+    DECLARE v_shape GEOMETRY DEFAULT NULL;
+    SET p_status = NULL;
+
+    SELECT 1, map_zone_level, map_zone_country, map_zone_state, map_zone_county, map_zone_municipality
+      INTO v_found, v_level, v_country, v_state, v_county, v_muni
+      FROM map_zone WHERE map_zone_id = p_zone_id;
+    IF v_found = 0 THEN
+        SET p_status = 'not_found';
+        LEAVE proc_body;
+    END IF;
+    SET v_level = COALESCE(LOWER(NULLIF(TRIM(p_level), '')), v_level),
+        v_country = COALESCE(UPPER(NULLIF(TRIM(p_country), '')), v_country),
+        v_state = IF(p_state IS NULL, v_state, UPPER(NULLIF(TRIM(p_state), ''))),
+        v_county = IF(p_county IS NULL, v_county, NULLIF(TRIM(p_county), '')),
+        v_muni = IF(p_municipality IS NULL, v_muni, NULLIF(TRIM(p_municipality), ''));
+    IF NOT ((v_level = 'country' AND v_state IS NULL AND v_county IS NULL AND v_muni IS NULL)
+         OR (v_level = 'state' AND v_state IS NOT NULL AND v_county IS NULL AND v_muni IS NULL)
+         OR (v_level = 'county' AND v_state IS NOT NULL AND v_county IS NOT NULL AND v_muni IS NULL)
+         OR (v_level = 'municipality' AND v_state IS NOT NULL AND v_muni IS NOT NULL)) THEN
+        SET p_status = 'invalid_level';
+        LEAVE proc_body;
+    END IF;
+    IF EXISTS (SELECT 1 FROM map_zone
+                WHERE map_zone_key = CONCAT_WS('|', v_level, v_country, COALESCE(v_state, ''),
+                                               COALESCE(v_county, ''), COALESCE(v_muni, ''))
+                  AND map_zone_id <> p_zone_id) THEN
+        SET p_status = 'duplicate';
+        LEAVE proc_body;
+    END IF;
+    IF p_geojson IS NOT NULL THEN
+        SET v_shape = fn_regulation_zone_shape(p_geojson);
+        IF v_shape IS NULL THEN
+            SET p_status = 'invalid_shape';
+            LEAVE proc_body;
+        END IF;
+    END IF;
+
+    UPDATE map_zone
+       SET map_zone_level = v_level,
+           map_zone_country = v_country,
+           map_zone_state = v_state,
+           map_zone_county = v_county,
+           map_zone_municipality = v_muni,
+           map_zone_code = IF(p_code IS NULL, map_zone_code, NULLIF(TRIM(p_code), '')),
+           map_zone_name = IF(p_name IS NULL, map_zone_name, NULLIF(TRIM(p_name), '')),
+           map_zone_source = IF(p_source IS NULL, map_zone_source, NULLIF(TRIM(p_source), '')),
+           map_zone_shape = COALESCE(v_shape, map_zone_shape),
+           map_zone_stamp = IF(v_shape IS NULL, map_zone_stamp, UTC_TIMESTAMP(6))
+     WHERE map_zone_id = p_zone_id;
+    SET p_status = 'updated';
+END //
+
+-- ------------------------------------------------------------------------------------------------------------
+-- sp_map_zone_delete: deletes one administrative area. p_status: 'deleted' or 'not_found'.
+-- Caller: envmap service MySqlEnvmapStore.DeleteMapZoneAsync (MapZoneController.DeleteZone).
+-- ------------------------------------------------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS sp_map_zone_delete //
+CREATE PROCEDURE sp_map_zone_delete(
+    IN  p_zone_id INT,
+    OUT p_status  VARCHAR(16))
+BEGIN
+    DELETE FROM map_zone WHERE map_zone_id = p_zone_id;
+    SET p_status = IF(ROW_COUNT() > 0, 'deleted', 'not_found');
+END //
+
 DELIMITER ;
