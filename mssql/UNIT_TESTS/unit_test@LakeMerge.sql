@@ -4,20 +4,22 @@ GO
   Unit tests: dbo.sp_MergeLakes @fromLake, @toLake -- merges a duplicate water body (@fromLake, deleted) into the
   survivor (@toLake). Called by hand (envfish-db/tools/lakeeditor.sql) and by one-off merge scripts.
   Rule: the survivor's own values win; the merged row only fills what the survivor lacks, and everything that
-  points at the merged row (fish, shapes, states, links, regulations, records, memos, maps) follows the survivor.
+  points at the merged row (fish, states, links, regulations, records, memos) follows the survivor.
+  Shapes, dams, waterfalls and map files are on MySQL envmap (group D): sp_merge_lakes there, tested by
+  mysql/envmap/UNIT_TESTS/unit_test@EnvmapWrite.sql TEST 8-9. Former TEST 3, 4 (shapes) and 14 (no shape tables)
+  were removed with the tables; the numbers are kept so logs compare.
 
   TEST  1 - the survivor keeps its own lake fields, the merged row fills only the empty ones
   TEST  2 - the merged row's state_id, geom and alt_name fill gaps; its GUID becomes secondary_id
-  TEST  3 - a shape type the survivor lacks is moved, not deleted
-  TEST  4 - a shape type both rows have is united into the survivor's shape
   TEST  5 - Lake_State months move; a shared month keeps the survivor's values and fills NULLs
   TEST  6 - lake_fish: new species move, a shared one keeps the survivor's row; IsFish; bytefish
   TEST  7 - own points: the survivor keeps its lat/lon; an empty city is filled from the same side
   TEST  8 - the merged row's linked mouth replaces the survivor's unlinked one (lake -> river)
   TEST  9 - other rows' links follow the survivor; a link to the merged row is not left as a self link
-  TEST 10 - regulations, fish_record, catch_memo, lake_map, fish_Rule, zone_regulations follow
+  TEST 10 - regulations, fish_record, catch_memo, fish_Rule, zone_regulations follow
   TEST 11 - a missing survivor raises an error and leaves the merged row untouched
   TEST 12 - the same id twice raises an error and deletes nothing
+  TEST 13 - line_m: the survivor keeps the larger
 */
 PRINT 'Unit tests for sp_MergeLakes (lake merge keeps the survivor and moves related rows)';
 GO
@@ -61,47 +63,6 @@ IF ISNULL(@sid, '') <> 'UTLMG2' OR @sec IS NULL OR @sec <> @From OR ISNULL(@geo,
    RAISERROR ('TEST 2 FAIL [%dms]: state_id, geom, alt_name and secondary_id must be filled', 16, -1, @ElapsedMs)
 ELSE print 'TEST 2 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: state_id, geom, alt_name, secondary_id filled'
 ROLLBACK TRAN LMG_Test2
-GO
--- ============================================================================ TEST 3
-BEGIN TRAN LMG_Test3
-    declare @test_name sysname = N'LMG_Test3 [sp_MergeLakes] : shape moved'
-DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @n int, @sh int;
-BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
-DECLARE @To uniqueidentifier = NEWID(), @From uniqueidentifier = NEWID();
-INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@To, 1, N'ut-lmg3 Kept Lake'), (@From, 1, N'ut-lmg3 Dup Lake');
-INSERT INTO dbo.Lake_Shape (lake_id, Lake_Shape_shape, Lake_Shape_type)
-     VALUES (@From, geography::STGeomFromText('POLYGON((-94.6 47.2, -94.5 47.2, -94.5 47.3, -94.6 47.3, -94.6 47.2))', 4326), 2);
-SET @sh = SCOPE_IDENTITY();
-EXEC dbo.sp_MergeLakes @From, @To;
-SET @n = (SELECT COUNT(*) FROM dbo.Lake_Shape WHERE lake_id = @To AND Lake_Shape_id = @sh AND Lake_Shape_type = 2);
-END TRY
-BEGIN CATCH SELECT ERROR_NUMBER() AS ErrorNumber, @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, ERROR_MESSAGE() AS ErrorMessage; END CATCH
-SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
-IF ISNULL(@n, 0) <> 1
-   RAISERROR ('TEST 3 FAIL [%dms]: the merged row''s outline must move to the survivor', 16, -1, @ElapsedMs)
-ELSE print 'TEST 3 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: merged row''s outline moved to the survivor'
-ROLLBACK TRAN LMG_Test3
-GO
--- ============================================================================ TEST 4
-BEGIN TRAN LMG_Test4
-    declare @test_name sysname = N'LMG_Test4 [sp_MergeLakes] : shapes united'
-DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @n int, @len0 float, @len1 float;
-BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
-DECLARE @To uniqueidentifier = NEWID(), @From uniqueidentifier = NEWID();
-INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@To, 2, N'ut-lmg4 Kept River'), (@From, 2, N'ut-lmg4 Dup River');
-INSERT INTO dbo.Lake_Shape (lake_id, Lake_Shape_shape, Lake_Shape_type)
-     VALUES (@To,   geography::STGeomFromText('LINESTRING(-66.0 46.0, -66.1 46.1)', 4326), 1),
-            (@From, geography::STGeomFromText('LINESTRING(-66.1 46.1, -66.2 46.2)', 4326), 1);
-SET @len0 = (SELECT Lake_Shape_shape.STLength() FROM dbo.Lake_Shape WHERE lake_id = @To);
-EXEC dbo.sp_MergeLakes @From, @To;
-SELECT @n = COUNT(*), @len1 = MAX(Lake_Shape_shape.STLength()) FROM dbo.Lake_Shape WHERE lake_id = @To;
-END TRY
-BEGIN CATCH SELECT ERROR_NUMBER() AS ErrorNumber, @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, ERROR_MESSAGE() AS ErrorMessage; END CATCH
-SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
-IF ISNULL(@n, 0) <> 1 OR ISNULL(@len1, 0) < 1.9 * @len0
-   RAISERROR ('TEST 4 FAIL [%dms]: one centre line covering both rows expected', 16, -1, @ElapsedMs)
-ELSE print 'TEST 4 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: centre lines united into one'
-ROLLBACK TRAN LMG_Test4
 GO
 -- ============================================================================ TEST 5
 BEGIN TRAN LMG_Test5
@@ -224,7 +185,7 @@ GO
 -- ============================================================================ TEST 10
 BEGIN TRAN LMG_Test10
     declare @test_name sysname = N'LMG_Test10 [sp_MergeLakes] : related tables'
-DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @reg int, @rec int, @memo int, @map int, @rule int, @zreg int, @gone int;
+DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @reg int, @rec int, @memo int, @rule int, @zreg int, @gone int;
 BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
 DECLARE @To uniqueidentifier = NEWID(), @From uniqueidentifier = NEWID(), @F1 uniqueidentifier, @U uniqueidentifier = NEWID();
 SELECT @F1 = MIN(f.fish_id) FROM dbo.fish f        -- UK_fish_Rule: (fish, periodStart, periodEnd)
@@ -236,24 +197,21 @@ INSERT INTO dbo.zone_regulations (regulations_id, zone_id, Lake_id, reg_year) VA
 INSERT INTO dbo.lake_fish (lake_Id, fish_Id, created, probability) VALUES (@From, @F1, SYSUTCDATETIME(), 0);  -- (a live TR_fish_record adds it otherwise)
 INSERT INTO dbo.fish_record (fish_id, lake_id, stamp, angler) VALUES (@F1, @From, '2026-06-01', N'ut-lmg10');
 INSERT INTO dbo.catch_memo (catch_memo_lake_id, catch_memo_userid) VALUES (@From, @U);
-INSERT INTO dbo.lake_map (lake_map_ownerid, lake_map_pic, lake_map_source, lake_map_author, lake_map_link, lake_map_hash)
-     VALUES (@From, 0x01, N'ut', N'ut', N'ut', 0x0A0B0C0D);
 INSERT INTO dbo.fish_Rule (fish_Id, lake_id, periodStart, periodEnd, stamp) VALUES (@F1, @From, 9, 9, SYSUTCDATETIME());
 EXEC dbo.sp_MergeLakes @From, @To;
 SET @reg  = (SELECT COUNT(*) FROM dbo.regulations      WHERE Lake_id = @To);
 SET @zreg = (SELECT COUNT(*) FROM dbo.zone_regulations WHERE Lake_id = @To);
 SET @rec  = (SELECT COUNT(*) FROM dbo.fish_record      WHERE lake_id = @To);
 SET @memo = (SELECT COUNT(*) FROM dbo.catch_memo       WHERE catch_memo_lake_id = @To);
-SET @map  = (SELECT COUNT(*) FROM dbo.lake_map         WHERE lake_map_ownerid = @To);
 SET @rule = (SELECT COUNT(*) FROM dbo.fish_Rule        WHERE lake_id = @To);
 SET @gone = (SELECT COUNT(*) FROM dbo.lake WHERE lake_id = @From);
 END TRY
 BEGIN CATCH SELECT ERROR_NUMBER() AS ErrorNumber, @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, ERROR_MESSAGE() AS ErrorMessage; END CATCH
 SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
 IF ISNULL(@reg, 0) <> 1 OR ISNULL(@zreg, 0) <> 1 OR ISNULL(@rec, 0) <> 1 OR ISNULL(@memo, 0) <> 1
-   OR ISNULL(@map, 0) <> 1 OR ISNULL(@rule, 0) <> 1 OR ISNULL(@gone, 1) <> 0
+   OR ISNULL(@rule, 0) <> 1 OR ISNULL(@gone, 1) <> 0
    RAISERROR ('TEST 10 FAIL [%dms]: every related row must follow, merged row deleted', 16, -1, @ElapsedMs)
-ELSE print 'TEST 10 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: regulations, records, memos, maps follow'
+ELSE print 'TEST 10 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: regulations, records, memos follow'
 ROLLBACK TRAN LMG_Test10
 GO
 -- ============================================================================ TEST 11
@@ -295,4 +253,27 @@ IF @err = 0 OR ISNULL(@left, 0) <> 1 OR ISNULL(@fishLeft, 0) <> 1
    RAISERROR ('TEST 12 FAIL [%dms]: merging a row into itself must raise and keep it', 16, -1, @ElapsedMs)
 ELSE print 'TEST 12 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: self merge raised, row and fish kept'
 IF @@TRANCOUNT > 0 ROLLBACK TRAN LMG_Test12
+GO
+-- ============================================================================ TEST 13
+BEGIN TRAN LMG_Test13
+    declare @test_name sysname = N'LMG_Test13 [sp_MergeLakes] : line_m'
+DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @m1 float, @m2 float;
+BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
+DECLARE @To uniqueidentifier = NEWID(), @From uniqueidentifier = NEWID(), @To2 uniqueidentifier = NEWID(), @From2 uniqueidentifier = NEWID();
+INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@To, 2, N'ut-lmg13 Kept River'), (@From, 2, N'ut-lmg13 Dup River'),
+                                                          (@To2, 2, N'ut-lmg13 Kept2 River'), (@From2, 2, N'ut-lmg13 Dup2 River');
+UPDATE dbo.lake SET line_m = 1000 WHERE lake_id = @To;
+UPDATE dbo.lake SET line_m = 2500 WHERE lake_id = @From;
+UPDATE dbo.lake SET line_m = 900  WHERE lake_id = @To2;
+EXEC dbo.sp_MergeLakes @From, @To;
+EXEC dbo.sp_MergeLakes @From2, @To2;
+SET @m1 = (SELECT line_m FROM dbo.lake WHERE lake_id = @To);
+SET @m2 = (SELECT line_m FROM dbo.lake WHERE lake_id = @To2);
+END TRY
+BEGIN CATCH SELECT ERROR_NUMBER() AS ErrorNumber, @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, ERROR_MESSAGE() AS ErrorMessage; END CATCH
+SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
+IF ISNULL(@m1, 0) <> 2500 OR ISNULL(@m2, 0) <> 900
+   RAISERROR ('TEST 13 FAIL [%dms]: the survivor must keep the larger line_m', 16, -1, @ElapsedMs)
+ELSE print 'TEST 13 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: survivor kept the larger line_m'
+ROLLBACK TRAN LMG_Test13
 GO

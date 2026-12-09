@@ -832,40 +832,6 @@ GO
 
 ------------------------------------------------------------------------------
 ------------------------------------------------------------------------------
--- Maps / documents attached to a water body (the Editor "Maps" tab). Separate from
--- lake_image (which holds lake PHOTOS): a water body can have MANY maps, so the owner
--- column is NOT unique. Each row is an uploaded file (image, pdf, GIS/office doc) stored
--- as binary, or an external "Link" entry (lake_map_type = 0, url in lake_map_link).
--- Uniqueness is per (owner, hash) so the same file can attach to different water bodies
--- and re-uploading the same file/link to the same water body is a no-op.
-CREATE TABLE dbo.lake_map
-(
-    lake_map_id        int NOT NULL identity(1,1),
-    lake_map_ownerid   uniqueidentifier,
-    lake_map_pic       varbinary(max) NOT NULL,
-    lake_map_source    nvarchar(255) NOT NULL,
-    lake_map_author    nvarchar(255) NOT NULL,
-    lake_map_link      nvarchar(256) NOT NULL,
-    lake_map_label     nvarchar(256) NULL,         -- original file name; drives MIME/extension when served
-    lake_map_location  nvarchar(256) NULL,
-    lake_map_lat       float,
-    lake_map_lon       float,
-    lake_map_type      int,                        -- format: 0 link, 1 jpg, 2 png, 8 pdf, 9 word, 10 xls, 20 kml, ...
-    lake_map_kind      int,                        -- editor category: 4 link, 1 map, 2 document, 8 image
-    lake_map_tag       nvarchar(256) NULL,
-    lake_map_hash      varbinary(256) NOT NULL,
-    lake_map_stamp     datetime2 NOT NULL
-)
-GO
-ALTER TABLE dbo.lake_map ADD CONSTRAINT UK_lake_map UNIQUE (lake_map_ownerid, lake_map_hash)
-GO
-ALTER TABLE dbo.lake_map ADD CONSTRAINT DEF_lake_map_lake_map_stamp DEFAULT (GETUTCDATE()) FOR lake_map_stamp
-GO
-ALTER TABLE dbo.lake_map ADD CONSTRAINT PK_lake_map PRIMARY KEY CLUSTERED (lake_map_id ASC) ON [PRIMARY]
-GO
-
-------------------------------------------------------------------------------
-------------------------------------------------------------------------------
 --  1 - lake, 2 - river,  4 - stream, 8 - pond, 16 - marsh, 32 - backwater, 64 - creek
 --  128 - canal, 256 - Estuary, 512 - shore, 1024 - drain, 2048 - ditch, 4096 = Wetland,  8192 - Reservoir, 16385 - Sea
 CREATE TABLE water_body
@@ -932,6 +898,9 @@ CREATE TABLE Lake
     Volume      int,                    -- km^3
     Shoreline   int,                    -- km
     surface     int,                    -- km^2
+    line_m      float,                  -- m: the longest river centre line (envmap Lake_Shape type 1); NULL = none.
+                                        -- Shapes live on MySQL envmap only (group D): CTRL and production get the
+                                        -- value by script (us_import/gen_line_m.py). Read by fn_river_search_json (lengthM).
     CGNDB       varchar(10),            -- national non-GUID id: CGNDB key (Canada, 5 letters, http://www4.rncan.gc.ca/search-place-names/unique) or GNIS feature id (USA)
     CGNDM       varchar(10),            -- secondary CGNDB-style id, edited on Editor/LakeEditor.aspx
     secondary_id uniqueidentifier,      -- secondary GUID (edited under GUID on Editor/LakeEditor.aspx), searchable by SearchLakeList
@@ -1011,7 +980,7 @@ SET NOCOUNT ON
 BEGIN
     DELETE FROM Tributaries WHERE lake_id IN (SELECT lake_id FROM DELETED)
     DELETE FROM lake_fish WHERE lake_id IN (SELECT lake_id FROM DELETED)
-    DELETE FROM Lake_Shape WHERE lake_id IN (SELECT lake_id FROM DELETED)
+    -- shapes, dams, waterfalls are on MySQL envmap (group D): envmap_sync/envmap_orphans.py reports what is left there
     DELETE FROM Lake WHERE lake_id IN (SELECT lake_id FROM DELETED)
 END
 GO
@@ -1119,33 +1088,11 @@ END CATCH;
 GO
 ------------------------------------------------------------------------------
 ------------------------------------------------------------------------------
--- truncate table Lake_Shape
--- stores lake related shape files
-CREATE TABLE Lake_Shape
-(
-    lake_id             uniqueidentifier NOT NULL,
-    Lake_Shape_id       int not null identity,
-    Lake_Shape_shape    geography NOT NULL,
-    Lake_Shape_type     int,                       -- NULL legacy (sp_add_lake_shape line), 1 river centre line, 2 water-body outline
-                                                   -- (1/2 loaded from the Canadian Hydrospatial Network; read by fn_lake_shape_geojson)
-    Lake_Shape_stamp    datetime2 NOT NULL,
-    CONSTRAINT PK_Lake_Shape PRIMARY KEY CLUSTERED (Lake_id, Lake_Shape_id)
-);
-GO
-
-CREATE NONCLUSTERED INDEX IDX_Lake_Shape ON  Lake_Shape (lake_id);
-GO
--- Spatial index for map tiles: dbo.fn_shapes_bbox_geojson finds the shapes crossing a bounding box with STIntersects.
--- Like every index that needs them, writes to Lake_Shape then require SET QUOTED_IDENTIFIER / ANSI_NULLS ON
--- (sqlcmd -I; ADO.NET and JDBC set them by default).
-CREATE SPATIAL INDEX SIDX_Lake_Shape ON Lake_Shape (Lake_Shape_shape) USING GEOGRAPHY_AUTO_GRID;
-GO
-ALTER TABLE Lake_Shape ADD CONSTRAINT FK_Lake_Shape FOREIGN KEY (lake_id) REFERENCES lake(lake_id) ON DELETE CASCADE ON UPDATE CASCADE;
-GO
--- ALTER TABLE Lake_Shape ADD CONSTRAINT PK_Lake_Shape PRIMARY KEY CLUSTERED (lake_id, Lake_Shape_id);
-GO
-ALTER TABLE Lake_Shape add constraint DF_Lake_Shape_Lake_Shape_stamp default(GETUTCDATE()) for Lake_Shape_stamp
-GO
+-- Lake_Shape, lake_dam, lake_waterfall: NOT on SQL Server (group D, 2026-12-07). Map shapes, dams and waterfalls live on
+-- MySQL envmap only (mysql/envmap/script01_createTable.sql; the droplet, replicated to mysql-local). Loaders write envmap
+-- directly (ENVMAP_WRITE_*.sql), a merge runs CALL sp_merge_lakes there, and fn_lake_barrier_map became
+-- mysql/envmap/load/barrier_angle.py. What SQL Server keeps of them: Lake.line_m (from envmap, us_import/gen_line_m.py).
+-- No FK reaches across the servers: envmap_sync/envmap_orphans.py lists envmap rows whose water body is gone.
 ------------------------------------------------------------------------------
 ------------------------------------------------------------------------------
 -- each object from lake has mouth record with side=32 and source record with side=16 and Main_Lake_id=Lake_id
@@ -2528,10 +2475,6 @@ INSERT INTO merge_table ( table_name,   operation, level, field_list, field_pk, 
                  VALUES ('lake_image',  'IUD', 2, '', 'lake_image_id', 'lake_image_stamp', '')
 GO
 
-INSERT INTO merge_table ( table_name,   operation, level, field_list, field_pk, field_stamp, field_exception )
-                 VALUES ('lake_map',    'IUD', 2, '', 'lake_map_id', 'lake_map_stamp', '')
-GO
-
 INSERT INTO merge_table ( table_name,   operation, level, field_list, field_pk, field_stamp, field_exception ) 
                  VALUES ('Lake_State',  'IUD', 2, '', 'Lake_id', 'stamp', '')
 GO
@@ -3314,95 +3257,7 @@ END
 GO
 
 -----------------------------------------------------------------------------------------------------------------------------------------------
--- lake_waterfall / lake_dam : waterfalls and dams, each optionally linked to the water body (dbo.Lake) it sits on.
--- Same shape for both tables. Rows come from two public sources, loaded by chn_import/build_lake_barriers.sql
--- (outside this repo's build):
---   * CGNDB named features (NRCan geographical names: concise FALL / DAM) -> name, type, CGNDB key, point
---   * Canadian Hydrospatial Network (CHN) hydrolocations (feature_type waterfall / dam) -> chn_feature_id, and
---     cabd_id = the Canadian Aquatic Barriers Database obstacle id. CHN points are mostly unnamed.
---   A CGNDB feature and the CHN point at the same place are one row.
---   <table>_id     - the source GUID: the CGNDB feature GUID for a named feature, else the CHN feature id, so
---                    every replication node derives the same id (same convention as Lake.lake_id for CGNDB
---                    imports). A row added by hand gets a v7 GUID (dbo.sp_NewGuidV7).
---   lake_id        - the water body; NULL = not linked yet. A deleted lake unlinks its rows (they still exist).
---   link_method    - how lake_id was set: chn_network (nearest named CHN flowline), chn_polygon (inside a named
---                    CHN waterbody polygon), name_near (feature name contains the water body's name and the
---                    water body is close), manual (editor). Required whenever lake_id is set.
---   link_distance_m- distance from the point to the linked line/polygon/point, metres.
--- No reader yet; when one is added, go through a function (no direct table access from the apps).
-IF OBJECT_ID('dbo.lake_waterfall', 'U') IS NULL
-BEGIN
-    CREATE TABLE dbo.lake_waterfall
-    (
-        lake_waterfall_id    UNIQUEIDENTIFIER NOT NULL
-            CONSTRAINT PK_lake_waterfall PRIMARY KEY,
-        lake_id              UNIQUEIDENTIFIER NULL,
-        lake_waterfall_name  NVARCHAR(128)    NULL,       -- official CGNDB name; NULL for an unnamed CHN point
-        lake_waterfall_type  NVARCHAR(64)     NULL,       -- CGNDB generic term: Falls, Waterfall, Cascade, Hydrographic Sill, ...
-        CGNDB                VARCHAR(10)      NULL,       -- CGNDB key / GNIS id (as Lake.CGNDB)
-        chn_feature_id       UNIQUEIDENTIFIER NULL,       -- CHN hydrolocation feature_id
-        cabd_id              VARCHAR(64)      NULL,       -- Canadian Aquatic Barriers Database obstacle id
-        lat                  FLOAT            NOT NULL,
-        lon                  FLOAT            NOT NULL,
-        province             CHAR(2)          NULL,       -- NB, NS, QC, ... (same codes as Tributaries.State)
-        link_method          VARCHAR(16)      NULL,
-        link_distance_m      INT              NULL,
-        lake_waterfall_stamp DATETIME2        NOT NULL
-            CONSTRAINT DF_lake_waterfall_stamp DEFAULT GETUTCDATE(),
-        CONSTRAINT FK_lake_waterfall_lake FOREIGN KEY (lake_id)
-            REFERENCES dbo.Lake (lake_id) ON DELETE SET NULL ON UPDATE CASCADE,
-        CONSTRAINT CK_lake_waterfall_lat  CHECK (lat BETWEEN -90 AND 90),
-        CONSTRAINT CK_lake_waterfall_lon  CHECK (lon BETWEEN -180 AND 180),
-        CONSTRAINT CK_lake_waterfall_link CHECK (link_method IN ('chn_network', 'chn_polygon', 'name_near', 'manual')),
-        CONSTRAINT CK_lake_waterfall_linked CHECK (lake_id IS NULL OR link_method IS NOT NULL)
-    );
-    CREATE INDEX IX_lake_waterfall_lake ON dbo.lake_waterfall (lake_id) WHERE lake_id IS NOT NULL;
-    CREATE UNIQUE INDEX UK_lake_waterfall_CGNDB ON dbo.lake_waterfall (CGNDB) WHERE CGNDB IS NOT NULL;
-    CREATE UNIQUE INDEX UK_lake_waterfall_chn ON dbo.lake_waterfall (chn_feature_id) WHERE chn_feature_id IS NOT NULL;
-    CREATE UNIQUE INDEX UK_lake_waterfall_cabd ON dbo.lake_waterfall (cabd_id) WHERE cabd_id IS NOT NULL;
-END
-GO
-
-IF OBJECT_ID('dbo.lake_dam', 'U') IS NULL
-BEGIN
-    CREATE TABLE dbo.lake_dam
-    (
-        lake_dam_id          UNIQUEIDENTIFIER NOT NULL
-            CONSTRAINT PK_lake_dam PRIMARY KEY,
-        lake_id              UNIQUEIDENTIFIER NULL,
-        lake_dam_name        NVARCHAR(128)    NULL,       -- official CGNDB name; NULL for an unnamed CHN point
-        lake_dam_type        NVARCHAR(64)     NULL,       -- CGNDB generic term: Dam, Spillway Dam, Regulating Dam, ...
-        CGNDB                VARCHAR(10)      NULL,
-        chn_feature_id       UNIQUEIDENTIFIER NULL,
-        cabd_id              VARCHAR(64)      NULL,
-        lat                  FLOAT            NOT NULL,
-        lon                  FLOAT            NOT NULL,
-        province             CHAR(2)          NULL,
-        link_method          VARCHAR(16)      NULL,
-        link_distance_m      INT              NULL,
-        lake_dam_stamp       DATETIME2        NOT NULL
-            CONSTRAINT DF_lake_dam_stamp DEFAULT GETUTCDATE(),
-        CONSTRAINT FK_lake_dam_lake FOREIGN KEY (lake_id)
-            REFERENCES dbo.Lake (lake_id) ON DELETE SET NULL ON UPDATE CASCADE,
-        CONSTRAINT CK_lake_dam_lat  CHECK (lat BETWEEN -90 AND 90),
-        CONSTRAINT CK_lake_dam_lon  CHECK (lon BETWEEN -180 AND 180),
-        CONSTRAINT CK_lake_dam_link CHECK (link_method IN ('chn_network', 'chn_polygon', 'name_near', 'manual')),
-        CONSTRAINT CK_lake_dam_linked CHECK (lake_id IS NULL OR link_method IS NOT NULL)
-    );
-    CREATE INDEX IX_lake_dam_lake ON dbo.lake_dam (lake_id) WHERE lake_id IS NOT NULL;
-    CREATE UNIQUE INDEX UK_lake_dam_CGNDB ON dbo.lake_dam (CGNDB) WHERE CGNDB IS NOT NULL;
-    CREATE UNIQUE INDEX UK_lake_dam_chn ON dbo.lake_dam (chn_feature_id) WHERE chn_feature_id IS NOT NULL;
-    CREATE UNIQUE INDEX UK_lake_dam_cabd ON dbo.lake_dam (cabd_id) WHERE cabd_id IS NOT NULL;
-END
-GO
-
-IF NOT EXISTS (SELECT 1 FROM dbo.merge_table WHERE table_name = 'lake_waterfall')
-    INSERT INTO merge_table (table_name, operation, level, field_list, field_pk, field_stamp, field_exception)
-                     VALUES ('lake_waterfall', 'IUD', 2, '', 'lake_waterfall_id', 'lake_waterfall_stamp', '');
-IF NOT EXISTS (SELECT 1 FROM dbo.merge_table WHERE table_name = 'lake_dam')
-    INSERT INTO merge_table (table_name, operation, level, field_list, field_pk, field_stamp, field_exception)
-                     VALUES ('lake_dam', 'IUD', 2, '', 'lake_dam_id', 'lake_dam_stamp', '');
-GO
+-- lake_waterfall / lake_dam: on MySQL envmap only (group D, see the note above Tributaries).
 
 -----------------------------------------------------------------------------------------------------------------------------------------------
 -- RECOVERED FROM PRODUCTION 2026-08-19 - these objects existed on the live database but were

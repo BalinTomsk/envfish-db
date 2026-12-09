@@ -4,7 +4,6 @@
 
     dbo.fn_lake_description_json   Description  (LakeEditor.aspx)      lake fields + photos(base64)
     dbo.fn_lake_stats_json         Stats        (LakeState.aspx)       Lake_State per-month rows
-    dbo.fn_lake_maps_json          Maps         (LakeMap.aspx)         lake_map attachments(base64)
     dbo.fn_lake_source_json        Source       (EditLakeLink Type=16) Tributaries side 16
     dbo.fn_lake_mouth_json         Mouth        (EditLakeLink Type=32) Tributaries side 32
     dbo.fn_lake_tributary_json     Tributary    (EditTributary.aspx)   all Tributaries rows
@@ -103,27 +102,6 @@ SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
 IF @ok = 1 PRINT 'TEST 3 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: fn_lake_stats_json returns all 12 months (data + placeholders)';
 ELSE BEGIN DECLARE @d3 varchar(400) = LEFT(ISNULL(@json, '<NULL>'), 380); RAISERROR('TEST 3 FAIL [%dms]: %s', 16, -1, @ElapsedMs, @d3); END
 ROLLBACK TRAN TestLakeJson3
-GO
--- ---------------------------------------------------------------------------- TEST 4: maps + base64
-BEGIN TRAN TestLakeJson4
-    DECLARE @test_name sysname = N'TestLakeJson4 [fn_lake_maps_json] : attachment + base64 round-trip';
-DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @ok int = 0;
-BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
-DECLARE @Lake uniqueidentifier = NEWID();
-INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@Lake, 1, N'UT Maps');
-DECLARE @pic varbinary(max) = 0x255044462D312E34;   -- "%PDF-1.4"
-INSERT INTO dbo.lake_map (lake_map_ownerid, lake_map_pic, lake_map_source, lake_map_author, lake_map_link, lake_map_label, lake_map_kind, lake_map_hash, lake_map_stamp)
-    VALUES (@Lake, @pic, N's', N'a', N'', N'plan.pdf', 2, HASHBYTES('MD5', @pic), '2026-01-01');
-DECLARE @json nvarchar(max) = dbo.fn_lake_maps_json(@Lake);
-DECLARE @b64 varchar(max) = JSON_VALUE(@json, '$.maps[0].pic');
-DECLARE @decoded varbinary(max) = CAST(N'' AS xml).value('xs:base64Binary(sql:variable("@b64"))', 'varbinary(max)');
-IF @json IS NOT NULL AND JSON_VALUE(@json, '$.maps[0].label') = N'plan.pdf' AND @decoded = @pic SET @ok = 1;
-END TRY
-BEGIN CATCH SELECT ERROR_NUMBER() AS ErrorNumber, @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, ERROR_MESSAGE() AS ErrorMessage; END CATCH
-SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
-IF @ok = 1 PRINT 'TEST 4 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: fn_lake_maps_json returns the attachment and its bytes round-trip';
-ELSE RAISERROR('TEST 4 FAIL [%dms]: expected maps[0].label=plan.pdf and matching bytes', 16, -1, @ElapsedMs);
-ROLLBACK TRAN TestLakeJson4
 GO
 -- ---------------------------------------------------------------------------- TEST 5: source (side 16)
 BEGIN TRAN TestLakeJson5
@@ -411,32 +389,25 @@ IF @ok = 1 PRINT 'TEST 18 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: unknown 
 ELSE RAISERROR('TEST 18 FAIL [%dms]: expected NULL for unknown id and a protectedFields error for malformed JSON', 16, -1, @ElapsedMs);
 ROLLBACK TRAN TestLakeJson18
 GO
--- ---------------------------------------------------------------------------- TEST 19: view carries waterfalls + dams
+-- ---------------------------------------------------------------------------- TEST 19: view has no waterfalls / dams (envmap's)
 BEGIN TRAN TestLakeJson19
-    DECLARE @test_name sysname = N'TestLakeJson19 [fn_lake_view_json] : waterfalls and dams arrays';
+    DECLARE @test_name sysname = N'TestLakeJson19 [fn_lake_view_json] : no waterfalls / dams arrays';
 DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @ok int = 0;
 BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
 DECLARE @Lake uniqueidentifier = NEWID(), @Bare uniqueidentifier = NEWID();
 INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@Lake, 2, N'UT View Barriers River'), (@Bare, 2, N'UT View Bare River');
-INSERT INTO dbo.lake_waterfall (lake_waterfall_id, lake_id, lake_waterfall_name, lake_waterfall_type, lat, lon, province, link_method)
-    VALUES (NEWID(), @Lake, N'UT Grand Falls', N'Falls', 48.93, -55.66, 'NL', 'chn_network');
-INSERT INTO dbo.lake_dam (lake_dam_id, lake_id, lake_dam_name, lake_dam_type, lat, lon, province, link_method)
-    VALUES (NEWID(), @Lake, N'UT Dam A', N'Dam', 48.90, -55.70, 'NL', 'chn_polygon'),
-           (NEWID(), @Lake, NULL, NULL, 48.80, -55.80, 'NL', 'chn_network');
 DECLARE @json nvarchar(max) = dbo.fn_lake_view_json(@Lake);
 DECLARE @bareJson nvarchar(max) = dbo.fn_lake_view_json(@Bare);
-IF ISJSON(@json) = 1
-   AND (SELECT COUNT(*) FROM OPENJSON(@json, '$.waterfalls')) = 1
-   AND JSON_VALUE(@json, '$.waterfalls[0].name') = N'UT Grand Falls'
-   AND CAST(JSON_VALUE(@json, '$.waterfalls[0].lat') AS float) = 48.93
-   AND (SELECT COUNT(*) FROM OPENJSON(@json, '$.dams')) = 2
-   AND JSON_VALUE(@json, '$.dams[0].name') = N'UT Dam A'                       -- named first
-   AND JSON_QUERY(@bareJson, '$.waterfalls') = N'[]' AND JSON_QUERY(@bareJson, '$.dams') = N'[]'
+-- the arrays come from MySQL envmap (docapi 1.47.0, the portals' "Save JSON"); SQL Server has no barrier tables (group D)
+IF ISJSON(@json) = 1 AND ISJSON(@bareJson) = 1
+   AND JSON_VALUE(@json, '$.lakeName') = N'UT View Barriers River'
+   AND NOT EXISTS (SELECT 1 FROM OPENJSON(@json) WHERE [key] IN ('waterfalls', 'dams'))
+   AND NOT EXISTS (SELECT 1 FROM OPENJSON(@bareJson) WHERE [key] IN ('waterfalls', 'dams'))
    SET @ok = 1;
 END TRY
 BEGIN CATCH SELECT ERROR_NUMBER() AS ErrorNumber, @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, ERROR_MESSAGE() AS ErrorMessage; END CATCH
 SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
-IF @ok = 1 PRINT 'TEST 19 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: view JSON carries waterfalls and dams';
-ELSE RAISERROR('TEST 19 FAIL [%dms]: fn_lake_view_json must carry waterfalls[] and dams[] (empty when none)', 16, -1, @ElapsedMs);
+IF @ok = 1 PRINT 'TEST 19 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: view JSON has no waterfalls / dams';
+ELSE RAISERROR('TEST 19 FAIL [%dms]: fn_lake_view_json must not carry waterfalls / dams (they come from envmap)', 16, -1, @ElapsedMs);
 ROLLBACK TRAN TestLakeJson19
 GO

@@ -6,6 +6,222 @@ Split out of `AGENTS.md` for readability. Newest entries first.
 
 Added read-only fn_portal_footer_counter for FishFind.PortalServices.SqlPortalFooterCounter.ReadAsync, preserving original raw text and empty missing/null behavior. Five failing-first/local rollback tests pass. User authorized versioned source/local testing only; no production changes. See mssql/PORTAL_FOOTER_CONTRACT.md.
 
+- 2026-12-07: **envmap: documents of a water body (`lake_doc`).** New envmap-only table `lake_doc` (one file per row,
+  unique per (lake_id, SHA1(bytes)), `lake_doc_size` kept so the list never reads the bytes; tablespace `envmap`), read
+  by `fn_lake_doc_list_json` / `fn_lake_doc_file_part` and written by `sp_lake_doc_insert` (`created` / `existing`;
+  refuses no owner, no or empty bytes, a blank name) / `sp_lake_doc_delete` (owner checked). Caller: the envmap service
+  (`LakeDocumentController`), reached through docapi 1.48.0. `sp_merge_lakes` also moves documents (same dedup rule as
+  `lake_map`) and its result gains `docsMoved` / `docsDropped`. Tests: EnvmapSchema 1 counts 5 tables, EnvmapWrite 8
+  covers documents, new EnvmapWrite 10-13; 35 PASS through `averify.py`. Also shortened the TEST 8 PASS line, which was
+  83 characters (the contract is under 80). **Applied 2026-12-07** on mysql-local with `USE envmap` (only the new
+  objects and `sp_merge_lakes`); replicated to the droplet and checked there; both channels running, no errors.
+
+- 2026-12-07: **Shapes, dams and waterfalls live on MySQL envmap only (group D).** SQL Server sources no longer create
+  `Lake_Shape` (indexes, `FK_Lake_Shape`, `TR_Lake_Shape_line_m`), `lake_waterfall`, `lake_dam` (FKs, `merge_table`
+  rows) or `fn_lake_barrier_map`; `script02_Funct.sql` drops the function where it exists. `sp_MergeLakes` lost its shape
+  step and barrier statements; its header names the envmap half, `CALL sp_merge_lakes(from, to, @r)`. `Lake.line_m`
+  stays, filled from envmap by `us_import/gen_line_m.py`. envmap: `fn_shape_length_m` accepts MySQL's `GEOMCOLLECTION`
+  (11 shapes had `len_m` 0, Salt River among them); new `sp_merge_lakes` (shapes united / moved, dams, waterfalls,
+  `lake_map`), tests EnvmapRead 15, EnvmapWrite 8-9 (31 pass in MySQL 8.0). `load/barrier_angle.py` computes `bar_deg`
+  (a port of `fn_lake_barrier_map`: 26,046 of 26,257 identical, 205 off by 1 degree, 6 by 3-19). Retired:
+  `load/export_envionx.sh`, `load_envmap.sh`, `load_envmap.sql`, `bar_deg_update.sh`, `push_envmap.py`
+  (the CTRL tables it compared are gone).
+  Tests: `@LakeShape`, `@LakeBarrierMap`, `@LakeWaterfallDam` deleted; `@LakeMerge` TEST 3, 4, 14 removed;
+  `@RiverSearchRank` TEST 6 and `@LakeJson` TEST 19 no longer write the tables. Full suite on databases built from these
+  sources and from `fd96d63`: the same 35 failures; 713 vs 737 PASS lines, the 24 of the removed tests. Re-running
+  the new `script02_*` over a `fd96d63` build drops `fn_lake_barrier_map` and a smoke merge runs. **Applied on the
+  droplet 2026-12-07** (envmap part only: `fn_shape_length_m`, `sp_merge_lakes`; replica checked). **Applied on CTRL
+  envionx 2026-12-07** (envmap compared value-exact first; check-only run, then commit: tables, function, trigger and two
+  `merge_table` rows dropped, new `sp_MergeLakes` / `TR_DEL_Lake`; 9 sample searches and every `line_m` unchanged; then
+  `line_m` from envmap for 263,505 water bodies, no stamps moved). Production: applied 2026-12-07 16:50 (branch `sp_MergeLakes` / `TR_DEL_Lake`, `line_m` from envmap
+  for 263,499 water bodies, no stamps moved, 9 sample searches unchanged).
+- 2026-12-07: **MSSQL: shapes, dams and waterfalls become CTRL-only objects; `Lake.line_m` for river search (group C).**
+  Production SQL Server keeps no `Lake_Shape` / `lake_dam` / `lake_waterfall` (MySQL envmap is production's copy); CTRL
+  envionx stays their master (CLAUDE.md "CTRL-only objects"). New column `Lake.line_m` (metres of the longest type-1
+  centre line), kept on CTRL by the new trigger `TR_Lake_Shape_line_m`; `fn_river_search_json` reads it for `lengthM`
+  and the length tie-break instead of `Lake_Shape`, which fixes production (empty `Lake_Shape`: `lengthM` was always
+  null). `sp_MergeLakes`: the survivor keeps the larger `line_m`; the shape and barrier statements run behind
+  `OBJECT_ID` + `sp_executesql`, so one definition fits both servers. `TR_DEL_Lake` no longer deletes shapes
+  (`FK_Lake_Shape` cascades). `sp_add_lake_shape` removed (no caller). Tests: `@RiverSearchRank` TEST 11,
+  `@LakeShape` TESTS 3-6 (old TEST 3 of `sp_add_lake_shape` replaced), `@LakeMerge` TESTS 13-14 (14 drops the three
+  tables inside its transaction). `fn_lake_barrier_map` is created through `sp_executesql` only where its tables
+  exist, so `script02_Funct.sql` stays re-runnable on production. Full suite on databases built from these sources and
+  from `324de6c`: the same 35 failures (9 files), 737 vs 731 PASS lines; the new tests run against the old build fail
+  (`line_m` missing; TEST 14 stops on `TR_DEL_Lake` -> `Lake_Shape`, the bug production would hit). **Applied on CTRL envionx 2026-12-07** (definitions saved first and equal to
+  `324de6c`'s; `line_m` filled for 263,505 water bodies with `TR_UPD_Lakes` off for the fill, so no stamps moved; 9
+  sample searches answer exactly as before; a smoke merge in a savepoint moved shape, dam and `line_m`).
+  **Applied on production 2026-12-07** (check-only run first; definitions equal `324de6c`'s; backups of the
+  definitions, `lake_dam` / `lake_waterfall` (bcp) and the `merge_table` rows; production's barrier rows held nothing
+  CTRL lacks; `line_m` filled from CTRL for 263,499 water bodies, all equal; the three tables, `fn_lake_barrier_map`,
+  `sp_add_lake_shape` and two `merge_table` rows dropped; 9 sample searches unchanged apart from `lengthM`; docapi
+  `/river/search` now returns `lengthM` on production).
+- 2026-12-07: **MSSQL: the map readers of shapes, dams and waterfalls removed (MySQL envmap serves them).** Dropped from
+  the schema scripts: `fn_lake_barriers_json`, `fn_shapes_bbox_geojson`, `fn_shape_geojson_parts`. `fn_lake_view_json`
+  no longer has `waterfalls` / `dams`: docapi 1.47.0 (`/river/description`) and the portals' "Save JSON" add them from
+  envmap. Kept: tables `Lake_Shape`, `lake_dam`, `lake_waterfall` (MSSQL stays their master), `fn_lake_barrier_map`
+  (`bar_deg` for the envmap loaders) and `SIDX_Lake_Shape` (distance searches in the `us_import` scripts). Tests:
+  `unit_test@LakeBarriersJson`, `@ShapesBboxJson` and `@ShapeGeoJsonParts` deleted; `@LakeJson` TEST 19 now checks that
+  the view has no barrier arrays. Full suite on databases built from these sources and from the previous commit: the same
+  35 failures (9 files). **Applied on CTRL envionx and on production 2026-12-07** (definitions saved first; on each, 25
+  sample views equal to the old answer minus the arrays).
+- 2026-12-05: **MSSQL: `dbo.fn_lake_names_json`** (new): name and type of the water bodies in a JSON array of GUIDs, for
+  docapi 1.47.0, whose map layers come from MySQL envmap (no lake table). Test: `unit_test@LakeNamesJson` (3), passed
+  against a minimal `dbo.Lake` in `tempdb` and on CTRL envionx. **Applied on CTRL envionx 2026-12-05** (2,000 real
+  water bodies: all returned, names and types equal, 11 ms). **Applied on production 2026-12-05** (same definition as CTRL; 2,000 water
+  bodies: all returned, names and types equal, 364 ms).
+- 2026-12-05: **envmap: `load/push_envmap.py`, a repeatable CTRL -> envmap push** for `Lake_Shape`, `lake_dam` and
+  `lake_waterfall` (there was no way to bring a loaded envmap up to date). Shapes are compared by id on water body, type,
+  stamp and a SHA-256 of the WKB (`sp_MergeLakes` re-links `lake_id` without a new stamp), barriers on every column with
+  `bar_deg` computed now. Compare only unless `--apply`; refuses an empty source and more than 500 deletes per table;
+  binary log on. Rehearsed on 294 water bodies in a throwaway MySQL 8.0: load, no-op second run, damaged copy repaired
+  (missing, extra, re-linked, edited and key-swapped rows), nothing left after. A compare-only run against the droplet
+  (MySQL 8.4) found all 471,036 shapes, 23,391 dams and 12,923 waterfalls in step with CTRL; nothing was applied.
+- 2026-12-05: **MSSQL: the water-body map attachments and the one-lake shape reader removed (MySQL envmap has them).**
+  Dropped from the schema scripts: table `lake_map` (and its `merge_table` row), `sp_add_lake_map`, `fn_lake_map_list`,
+  `fn_lake_map_handler`, `fn_lake_maps_json`, `fn_lake_shape_geojson`; `sp_MergeLakes` no longer touches `lake_map`.
+  Kept: `Lake_Shape`, `lake_dam`, `lake_waterfall` (MSSQL stays their master), `fn_shapes_bbox_geojson`,
+  `fn_lake_barriers_json`, `fn_shape_geojson_parts`, `fn_lake_barrier_map`. `envmap/load` no longer exports or loads
+  `lake_map`: a rebuild of envmap must carry that table over from the live database. Open: nothing moves envmap
+  attachments when two water bodies are merged. Tests: `unit_test@LakeMap.sql` deleted, `@LakeShapeJson` replaced by
+  `@ShapeGeoJsonParts` (5), map tests taken out of `@LakeJson` and `@LakeMerge`. Full suite on a database built from
+  these sources: the files touched pass; 9 other files fail the same way on a build of the previous commit.
+  **Applied on CTRL envionx and on production 2026-12-05** (3 `lake_map` rows saved first on each; all 3 production
+  rows were found in envmap by water body and hash).
+- 2026-12-03: **envmap: `fn_lake_map_pic_size` / `fn_lake_map_pic_part`** (`mysql/envmap/script02_Funct.sql`), so the
+  envmap service can send a `lake_map` file in parts. One `fn_lake_map_pic` read of a 26.8 MB map (MySqlConnector
+  holds a whole row in memory) went over the service's 160 MB cap. Size = `LENGTH(lake_map_pic)`, part =
+  `SUBSTRING(lake_map_pic, offset + 1, length)`; both check the owner like `fn_lake_map_pic` (kept). Timing on
+  mysql-local, 26.8 MB row: size 2.6 s cold / 49 ms warm, one 2 MiB part about 5 ms. Test: read TEST 14; all envmap
+  tests pass (read 14, schema 7, write 7) on a throwaway local database. **Applied on the droplet 2026-12-03** with
+  default database `envmap` (replicated to mysql-local): map 4 size 26,779,855, wrong owner NULL. envmap 0.1.1 uses them
+  (deployed the same day): map 4 through fishfind.info, about 61 MiB peak in the 160 MB container.
+- 2026-12-03: **envmap: `bar_deg` on `lake_dam` / `lake_waterfall`** (the map symbol rotation, 0..179 or NULL), so the
+  website can draw dams and waterfalls from the envmap service. MySQL cannot compute it (MSSQL `fn_lake_barrier_map`
+  clips the nearest shape to 1 km and takes the closest point on it: `ShortestLineTo` / `STBoundary`), so it is a copy:
+  `load/export_envionx.sh` exports it with the rows, `load/bar_deg_update.sh` (CTRL) writes an UPDATE file for a loaded
+  database (37 batches, 36,314 rows; 18,472 of 23,391 dams have an angle). `fn_lake_barriers_json` and
+  `fn_barriers_bbox_geojson` return it as `barDeg`. Tests: schema TEST 7 (range check), read TESTS 7 and 8 (`barDeg`);
+  all 27 envmap tests pass on a throwaway local database. **Applied on the droplet 2026-12-03** with default database
+  `envmap` (replicated to mysql-local): the two `ALTER TABLE ... ADD COLUMN bar_deg SMALLINT NULL AFTER link_distance_m,
+  ADD CONSTRAINT CK_..._bar CHECK (bar_deg BETWEEN 0 AND 179)`, `script02_Funct.sql`, then the `bar_deg_update.sql`
+  file (3 s). Result on both sides: dams 18,472 of 23,391 with an angle, waterfalls 7,756 of 12,923; docapi's
+  `/envmap/lake/{guid}/barriers` angles equal MSSQL `fn_lake_barrier_map` (Campbell River, 4 of 4). The generator first
+  wrote `NUL` for NULL (`ISNULL` keeps the first argument's `varchar(3)`): fixed with `COALESCE` and `varchar(4)`.
+- 2026-12-03: **envmap: lake_map write procedures** for the new envmap service (`efcs-backend/service/envmap`):
+  `sp_lake_map_insert` / `sp_lake_map_update` / `sp_lake_map_delete` (`mysql/envmap/script02_Proc.sql`). envmap becomes
+  the master of `lake_map` on the new path (the other three tables stay MSSQL copies). Port of MSSQL `sp_add_lake_map`
+  dedup (owner + SHA1 of bytes and link), owner check on every update/delete, results in OUT parameters. Tests:
+  `unit_test@EnvmapWrite.sql` (7) + the 19 existing envmap tests, all pass on local MySQL 8.0.46. Applied on local
+  mysql-local, reached the droplet through the `envmap` replication channel.
+- 2026-12-04: **envmap replication survives restarts.** A mysql-local restart had dropped the runtime channel filter
+  (8 droplet envdata transactions reached the local envdata; droplet unaffected) and moved secret files stopped the
+  tunnel. Filter now in `zz-envmap-replication.cnf` on both servers, droplet retries raised to 86,400, tunnel moved
+  to Docker network `envmap-net` with its key copied into the container, Rancher Desktop autostart on. Details and
+  commands: `mysql/envmap/replication/README.md`.
+
+- 2026-12-03: **envmap two-way replication** (`mysql/envmap/replication/README.md`): the droplet's envmap and the
+  local `mysql-local` envmap replicate to each other, channel `envmap` on each side with `REPLICATE_DO_DB = (envmap)`.
+  GTID turned ON on both servers online (droplet without a restart, after a `WARN` pass over a full envdata water
+  cycle), server_id 1 / 2, auto-increment 2 with offsets 1 / 2, `repl_envmap` users `REQUIRE SSL`. Link: container
+  `envmap-tunnel` (`Dockerfile.tunnel`, `tunnel-entry.sh`) in mysql-local's network, one SSH connection with
+  `-L`/`-R 127.0.0.1:3407` to a restricted droplet user `envmaptunnel`. Channels start from the binlog positions at
+  setup (droplet binlog.000016:158, local binlog.000008:157) since both copies were already identical. Checked:
+  test rows inserted on each side reached the other and cross-deletes removed them (lake_dam back to 23,391 on both),
+  both channels `Yes/Yes` with 0 s lag, and envdata stays separate (job_run 575 local vs 885 droplet, unchanged).
+
+- 2026-12-02: **New MySQL database `envmap`** (`mysql/envmap/`) for the new map service: copies of MSSQL envionx
+  `Lake_Shape` (geography -> `GEOMETRY SRID 4326` + spatial index), `lake_dam`, `lake_waterfall`, `lake_map`, same names
+  and columns, no foreign keys. On the debian-mysql droplet its tables live in the general tablespace `envmap` on
+  volume-envmap (`tablespace_droplet.sql`; needs `innodb_directories` + a MySQL restart). Data copy:
+  `load/export_envionx.sh` (bcp, text as UTF-16LE hex, WKB hex) -> `load/load_envmap.sh` (LOAD DATA, binlog off for
+  the session). Tests: `envmap/UNIT_TESTS/unit_test@EnvmapSchema.sql` (6, pass on local MySQL 8.0.46). Trial load of
+  25,000 shapes + all dams / waterfalls / maps on local MySQL matched MSSQL (counts, accented names, map MD5s, first
+  point and length of sampled shapes). **Applied to the debian-mysql droplet 2026-12-02** (MySQL restarted 19:00 UTC for
+  `innodb_directories`; tablespace file /mnt/volume_envmap/mysql/envmap.ibd, 3.8 GB): row counts, total WKB bytes
+  (2,206,576,043), shape type / lake counts, map MD5s and name lengths all equal CTRL envionx; bbox queries use
+  `SIDX_Lake_Shape`; the 6 unit tests pass on 8.4.13 too.
+  **Read surface added the same day** (`envmap/script02_Funct.sql`, `script02_Proc.sql`): `fn_shapes_bbox_geojson`,
+  `fn_lake_shape_geojson`, `fn_barriers_bbox_geojson`, `fn_lake_barriers_json`, `fn_lake_map_list_json`,
+  `fn_lake_map_pic` (ports of the MSSQL readers, no lake names), plus `IX_lake_dam_lat_lon` / `IX_lake_waterfall_lat_lon`.
+  Two fixes found on real data, each with a test that failed first: ERROR 1038 "Out of sort memory" for one large
+  outline (the shape readers raise the session `sort_buffer_size` to 64 MB and restore it), and a 20.8 s 5-degree tile
+  (every touched shape was read). New envmap-only cache `Lake_Shape_index` (length + lon/lat rectangle per shape,
+  written only by the `TR_Lake_Shape_index_*` triggers, rebuilt by `sp_lake_shape_index_fill`): filled on the droplet
+  in 5 min 41 s (456,469 rows, drift 0); the 5-degree tile now 2.7 s cold / 1.8 s warm, Great Slave Lake zoom 10 0.34 s,
+  Toronto zoom 12 0.09 s, Great Slave Lake at detail 3000 0.11 s. Tests: `unit_test@EnvmapRead.sql` (13) +
+  `unit_test@EnvmapSchema.sql` (6), all pass on local MySQL 8.0.46 and on the droplet's 8.4.13.
+
+- 2026-12-02: **West Virginia water bodies** (fishfind `us_import\west_virginia.md`): USGS NHD + GNIS -> 8,444 new rows
+  (145 lakes / reservoirs, 8,299 rivers / channels), 81 existing rows filled, 8,507 map shapes (CTRL only), 47 falls +
+  120 dams, 5,819 fish pairs (WVDNR public fishing lakes, stocked trout streams, candy darter streams + GBIF), 7,871
+  `state_id` (97 lakes = WVDEP lake assessment unit from EPA ATTAINS, 7,774 streams = WVDEP stream code), rivers through
+  lakes (66 side-2 rows), 22 source water bodies, 72 State fixes + 16 border mouths -> WV, Kanawha / Shenandoah point
+  fixes, 3,768 GNIS places in `dbo.City`, city / county / municipality / road / 3DEP height fills, 3 lake heights by
+  hand. Data scripts only (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-02**
+  (incl. a 4-row place-field follow-up for the moved Kanawha / Shenandoah points).
+
+- 2026-12-02: **Virginia water bodies** (fishfind `us_import\virginia.md`): USGS NHD + GNIS -> 8,210 new rows (1,202
+  lakes / reservoirs, 7,008 rivers / channels), 133 existing rows filled, 8,327 map shapes (CTRL only), 88 falls + 514
+  dams, 39,803 fish pairs (VA DWR VAFWIS observations, stocked trout, cold water streams, anadromous fish use areas +
+  GBIF), 1,954 `state_id` = VA DEQ assessment unit (EPA ATTAINS; 147 lakes, 1,807 streams), rivers through lakes (502
+  side-2 rows), 65 source water bodies, 117 State fixes + 10 Potomac mouths -> VA, Lake Champlain's 'VA' points ->
+  VT / NY, 8,340 GNIS places in `dbo.City`, city / county / municipality / road / 3DEP height fills, 5 lake heights by
+  hand. Data scripts only (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-02**
+  (all but the shapes; production counts = CTRL, verified from the log + MCP; one-off scripts deleted).
+
+- 2026-12-01: **South Carolina water bodies** (fishfind `us_import\south_carolina.md`): USGS NHD + GNIS -> 5,022 new
+  rows (1,536 lakes / reservoirs, 3,486 rivers / channels), 101 existing rows filled, 5,091 map shapes (CTRL only), 78
+  falls + 386 dams, 6,126 fish pairs (GBIF; SCDNR publishes no species per water body), 413 `state_id` = SC DES
+  assessment unit (EPA ATTAINS; in SC a monitoring station: 17 lakes, 396 streams), rivers through lakes (631 side-2
+  rows), 103 source water bodies, 78 State fixes + 30 Savannah / Chattooga mouths -> SC, 2,680 GNIS places in
+  `dbo.City`, city / county / municipality / road / 3DEP height fills, 2 lake heights and 1 lake's points by hand.
+  Data scripts only (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-01 (verified from the run log + MCP).**
+
+- 2026-12-01: **Oklahoma water bodies** (fishfind `us_import\oklahoma.md`): USGS NHD + GNIS -> 5,562 new rows (2,722
+  lakes / reservoirs, 2,840 rivers / channels), 106 existing rows filled, 5,628 map shapes (CTRL only; Lake Texoma's
+  polygon replaced by the full 347 km2 outline on CTRL), 36 falls + 203 dams, 15,789 fish pairs (OWRB stream
+  monitoring collections + GBIF), 1,275 `state_id` = Oklahoma WQS / Integrated Report waterbody id (OWRB; 333 lakes,
+  942 streams), rivers through lakes (436 side-2 rows), 23 source water bodies, 78 State fixes + 3 Red River mouths ->
+  OK, 155 GNIS places in `dbo.City`, city / county / municipality / road / 3DEP height fills, 9 lake heights by hand.
+  Data scripts only (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-01 (verified from the run log + MCP).**
+
+- 2026-12-01: **Ohio water bodies** (fishfind `us_import\ohio.md`): USGS NHD + GNIS -> 5,325 new rows (1,242 lakes /
+  reservoirs, 4,083 rivers / channels), 137 existing rows filled, 5,445 map shapes (CTRL only), 26 falls + 465 dams,
+  19,341 fish pairs (GBIF), 3,432 `state_id` (448 ODNR lake ids `FIPS_lakes`, 2,984 Ohio EPA stream codes), rivers
+  through lakes (247 side-2 rows), 45 source water bodies, 118 State fixes + 231 Ohio River mouths -> OH, 2,030 GNIS
+  places in `dbo.City`, city / county / municipality / road / 3DEP height fills, 5 lake heights and the Licking River
+  mouth by hand. Data scripts only (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-01 (verified from the run log + MCP).**
+
+- 2026-12-01: **New Mexico water bodies** (fishfind `us_import\new_mexico.md`): USGS NHD + GNIS -> 7,839 new rows
+  (5,538 lakes / reservoirs, 2,301 rivers / channels), 61 existing rows filled, 7,890 map shapes (CTRL only), 38 falls +
+  167 dams, 2,560 fish pairs (NMDGF Fishing Access sites + Special Trout Waters + GBIF), 306 `state_id` = NMED
+  assessment unit (EPA ATTAINS), rivers through lakes (199 side-2 rows), 143 source water bodies, 66 State fixes, 1,389
+  GNIS places in `dbo.City`, city / county / municipality / road / 3DEP height fills, 2 lake heights by hand. Data
+  scripts only (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-01 (verified from the run log + MCP).**
+
+- 2026-12-01: **New Jersey water bodies** (fishfind `us_import\new_jersey.md`): USGS NHD + GNIS -> 2,289 new rows
+  (952 lakes / reservoirs, 1,337 rivers / channels), 114 existing rows filled, 2,414 map shapes (CTRL only), 8 falls +
+  466 dams, 4,134 fish pairs (NJ Fish & Wildlife anadromous fish streams + trout stocked lakes / streams + GBIF), 354
+  `state_id` = NJDEP assessment unit (HUC14, EPA ATTAINS; rivers only), rivers through lakes (363 side-2 rows), 34
+  source water bodies, 115 State fixes + 28 border-water mouths -> NJ, 2,201 GNIS places in `dbo.City`, city / county /
+  municipality / road / 3DEP height fills, 3 lake heights and the Russia Brook mouth by hand. Data scripts only
+  (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-01 (production verified from its log + MCP).**
+
+- 2026-12-01: **North Carolina water bodies** (fishfind `us_import\north_carolina.md`): USGS NHD + GNIS -> 10,783 new
+  rows (1,547 lakes / reservoirs, 9,236 rivers / channels), 172 existing rows filled, 10,942 map shapes (CTRL only),
+  136 falls + 1,173 dams, 21,179 fish pairs (GBIF; NCWRC publishes no species per water), 1,399 `state_id` = NC DWR
+  assessment unit (EPA ATTAINS), rivers through lakes (476 side-2 rows), 85 source water bodies, 138 + 1 State fixes
+  (New River mouth NC -> WV), 3,678 GNIS places in `dbo.City`, city / county / municipality / road / 3DEP height
+  fills, 5 lake heights by hand. Data scripts only (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx
+  and production 2026-12-01 (prod_nc.log verified).**
+
+- 2026-12-01: **Wyoming water bodies** (fishfind `us_import\wyoming.md`): USGS NHD + GNIS -> 8,778 new rows (2,864
+  lakes / reservoirs, 5,914 rivers / channels), 75 existing rows filled, 8,817 map shapes (CTRL only), 219 falls + 189
+  dams, 6,685 fish pairs (WGFD Wyoming Fishing Guide + GBIF), 3,921 `state_id` = WGFD WaterID, rivers through lakes
+  (694 side-2 rows), 500 source water bodies, 38 + 1 State fixes (Niobrara River mouth WY -> NE), 500 GNIS places in
+  `dbo.City`, city / county / municipality / road / 3DEP height fills, 6 lake heights by hand. Data scripts only
+  (`ADMIN_WRITE_*`, not in this repo). **Applied to CTRL envionx and production 2026-12-01** (production without shapes; log verified, counts equal).
+
 ## 2026-12-01 — staged native fish-assignment editor
 
 Added reusable vw_lake_fish_assignment for the full editor's replacement/history/owned-delete behavior, reusing unchanged spAddFish for suggestions. Reconciled source lake_fish.sid to verified deployed IDENTITY(1,1) NOT NULL; no live ALTER. Six failing-first regressions pass; fresh suite has 740 PASS and the same 15 baseline failures. Core has 624 passing checks plus 16 original-handler localhost checks. Production is unchanged. See mssql/LAKE_FISH_EDITOR_CONTRACTS.md.

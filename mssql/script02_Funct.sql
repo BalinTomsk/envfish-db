@@ -1644,8 +1644,9 @@ GO
 --   @sort     - 'name' (default): exact name, then name prefix, then the rest, by lake_name.
 --              'length_desc' / 'length_asc' (lake.length, km), 'area_desc' (lake.surface, km2),
 --              'depth_desc' (lake.depth, m): these EXCLUDE water bodies whose value is NULL or 0. lake.length
---              is whole km, so equal km are ordered by the river centre line (Lake_Shape type 1, metres;
+--              is whole km, so equal km are ordered by the river centre line (Lake.line_m, metres;
 --              a water body without one comes last among its equals). Unknown -> 'name'.
+--              (line_m, not shapes: those live on MySQL envmap; its lengths reach Lake by script, gen_line_m.py.)
 --   @offset   - rows skipped (NULL / < 0 -> 0); @limit is clamped to 1..200 (NULL -> 50).
 -- Every supplied criterion must match (AND); NULL/blank criteria are ignored. At least one of name, guid,
 -- cgndb, state_id, mli, country, state is needed, else total 0. The most selective supplied key drives the
@@ -1726,7 +1727,8 @@ BEGIN
                           WHEN 'area_desc'   THEN -l.surface WHEN 'depth_desc' THEN -l.depth
                           ELSE CASE WHEN @name IS NULL OR l.lake_name = @name THEN 0
                                     WHEN LEFT(l.lake_name, LEN(@name)) = @name THEN 1 ELSE 2 END END
-             , 0
+             , CASE @sort WHEN 'length_desc' THEN ISNULL(-l.line_m, 0)       -- equal whole km: the centre line
+                          WHEN 'length_asc'  THEN ISNULL(l.line_m, 1e15) ELSE 0 END
              , l.lake_name
           FROM @cand c JOIN dbo.lake l ON l.lake_id = c.lake_id
          WHERE (@guid  IS NULL OR @guid IN (l.lake_id, l.secondary_id))
@@ -1741,20 +1743,6 @@ BEGIN
            AND (@loc_type IS NULL OR (l.locType & @loc_type) <> 0)
            AND (@sort = 'name' OR CASE @sort WHEN 'area_desc' THEN l.surface WHEN 'depth_desc' THEN l.depth
                                              ELSE l.length END > 0);
-
-    -- Equal whole km: the centre line decides. A separate step, so name/area/depth searches never read Lake_Shape,
-    -- and only for rows that can reach the page: k1 at or before the k1 of its last row (@edge). A country-wide
-    -- ranking has thousands of rows; measuring every line would cost seconds. FORCESEEK: without it the plan
-    -- scans all of Lake_Shape (~50k pages + LOBs, ~5 s on CTRL) whatever @edge leaves.
-    IF @sort IN ('length_desc', 'length_asc')
-    BEGIN
-        DECLARE @edge float = (SELECT k1 FROM @hit ORDER BY k1 OFFSET @offset + @limit - 1 ROWS FETCH NEXT 1 ROWS ONLY);
-        UPDATE h SET k2 = CASE WHEN @sort = 'length_desc' THEN ISNULL(-ln.m, 0) ELSE ISNULL(ln.m, 1e15) END
-          FROM @hit h
-          CROSS APPLY ( SELECT MAX(s.Lake_Shape_shape.STLength()) AS m FROM dbo.Lake_Shape s WITH (FORCESEEK)
-                         WHERE s.lake_id = h.lake_id AND s.Lake_Shape_type = 1 ) ln
-         WHERE @edge IS NULL OR h.k1 <= @edge;
-    END
 
     RETURN (
         SELECT (SELECT COUNT(*) FROM @hit) AS total
@@ -1773,7 +1761,7 @@ BEGIN
                         , v.country         AS country
                         , v.state           AS state
                         , l.length          AS length
-                        , CAST(ROUND(ln.m, 0) AS int) AS lengthM
+                        , CAST(ROUND(l.line_m, 0) AS int) AS lengthM
                         , l.surface         AS area
                         , l.depth           AS depth
                         , JSON_QUERY(ISNULL((SELECT N'[' + STRING_AGG(N'"' + STRING_ESCAPE(w.MLI, 'json') + N'"', N',') WITHIN GROUP (ORDER BY w.MLI) + N']'
@@ -1782,8 +1770,6 @@ BEGIN
                              ORDER BY h.k1, h.k2, h.lake_name, h.lake_id
                             OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY ) p
                      JOIN dbo.lake l ON l.lake_id = p.lake_id
-                     OUTER APPLY (SELECT MAX(s.Lake_Shape_shape.STLength()) AS m FROM dbo.Lake_Shape s
-                                   WHERE s.lake_id = p.lake_id AND s.Lake_Shape_type = 1) ln
                      OUTER APPLY (SELECT TOP 1 vl.country, vl.state FROM dbo.vw_lake vl WHERE vl.lake_id = p.lake_id) v
                     ORDER BY p.k1, p.k2, p.lake_name, p.lake_id
                    FOR JSON PATH, INCLUDE_NULL_VALUES
@@ -1869,6 +1855,119 @@ BEGIN
                      FROM @hit h
                      JOIN dbo.lake l ON l.lake_id = h.lake_id
                     ORDER BY h.probability DESC, l.lake_name, h.lake_id
+                      FOR JSON PATH, INCLUDE_NULL_VALUES
+               ), N'[]')) AS items
+           FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+    );
+END
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------------
+--     SELECT dbo.fn_fish_waters_near_json('2CFFB500-3E59-4120-9460-055856E9AC5C', 43.4643, -80.5204, 50, 50);   -- Walleye near Waterloo, ON
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_fish_waters_near_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_fish_waters_near_json
+GO
+-- fn_fish_waters_near_json : the water bodies where one fish species is recorded, within a radius of a point, nearest
+-- first. Called by: efj-backend docapi JdbcFishQueryRepository.watersNear (GET /api/v1/fish/{guid}/near, the
+-- envfish-droid "Best water for this fish near me" list, P3-04).
+--   @fish_id   - the species (dbo.fish.fish_id); NULL -> NULL
+--   @lat/@lon  - the point; outside -90..90 / -180..180 or NULL -> NULL
+--   @radius_km - NULL -> 50, clamped to 1..200
+--   @limit     - items returned, NULL -> 50, clamped to 1..100. `total` counts every water body in the radius.
+-- Distance: great-circle km to the nearest of the water body's source (Tributaries side 16), mouth (side 32) and linked
+-- water stations (dbo.WaterStation.lakeId: a station lies on its water body, so a long river that passes the point
+-- counts there, not at its far ends as in dbo.fn_lakes_near_json); a water body with none of these points is left out. The points are found first in a
+-- lat/lon box (IDX_Tributaries_DEF; WaterStation's ~12k rows scanned), then the species is checked on lake_fish's key, so the cost follows the box, not
+-- the species' range. Probability = the water body's highest lake_fish row for the species (as fn_fish_water_bodies_json).
+-- `sids` = the WaterStation sids linked to the water body (the forecast stations' `sid`), [] when none.
+-- Returns {"fishId","lat","lon","radiusKm","limit","total","items":[{"lakeId","lakeName","altName","locType","country",
+--          "state","probability","distanceKm","sids":[n]}]}, nearest first, then higher probability, then by name.
+CREATE FUNCTION dbo.fn_fish_waters_near_json( @fish_id uniqueidentifier, @lat float, @lon float
+                                            , @radius_km float, @limit int )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    IF @fish_id IS NULL OR @lat IS NULL OR @lon IS NULL OR @lat < -90 OR @lat > 90 OR @lon < -180 OR @lon > 180
+        RETURN NULL;
+    SET @radius_km = CASE WHEN @radius_km IS NULL THEN 50 WHEN @radius_km < 1 THEN 1 WHEN @radius_km > 200 THEN 200
+                          ELSE @radius_km END;
+    SET @limit = CASE WHEN @limit IS NULL THEN 50 WHEN @limit < 1 THEN 1 WHEN @limit > 100 THEN 100 ELSE @limit END;
+
+    DECLARE @p geography = geography::Point(@lat, @lon, 4326);
+    DECLARE @dlat float = @radius_km / 111.0;
+    DECLARE @coslat float = COS(RADIANS(@lat));
+    DECLARE @dlon float = CASE WHEN @coslat < 0.01 THEN 180 ELSE @radius_km / (111.0 * @coslat) END;
+
+    DECLARE @hit TABLE ( lake_id uniqueidentifier NOT NULL PRIMARY KEY, km float NOT NULL, probability int NOT NULL );
+
+    -- 1. the source/mouth and linked-station points in the box whose water body holds the species (no geography yet)
+    DECLARE @pt TABLE ( lake_id uniqueidentifier NOT NULL, lat float NOT NULL, lon float NOT NULL );
+    INSERT INTO @pt (lake_id, lat, lon)
+    SELECT t.Main_Lake_id, t.lat, t.lon
+      FROM dbo.Tributaries t
+     WHERE t.side IN (16, 32)
+       AND t.lat BETWEEN @lat - @dlat AND @lat + @dlat
+       AND t.lon BETWEEN @lon - @dlon AND @lon + @dlon
+       AND t.lat BETWEEN -90 AND 90 AND t.lon BETWEEN -180 AND 180
+       AND EXISTS (SELECT 1 FROM dbo.lake_fish lf WHERE lf.lake_Id = t.Main_Lake_id AND lf.fish_Id = @fish_id)
+    UNION ALL
+    -- a station linked to the water body lies on it: a long river passing the point counts there, not at its ends
+    SELECT w.lakeId, w.lat, w.lon
+      FROM dbo.WaterStation w
+     WHERE w.lakeId IS NOT NULL
+       AND w.lat BETWEEN @lat - @dlat AND @lat + @dlat
+       AND w.lon BETWEEN @lon - @dlon AND @lon + @dlon
+       AND w.lat BETWEEN -90 AND 90 AND w.lon BETWEEN -180 AND 180
+       AND EXISTS (SELECT 1 FROM dbo.lake_fish lf WHERE lf.lake_Id = w.lakeId AND lf.fish_Id = @fish_id);
+
+    -- 2. distance to the nearer end, then the radius; probability = the best row
+    INSERT INTO @hit (lake_id, km, probability)
+    SELECT d.lake_id, d.km
+         , (SELECT MAX(lf.probability) FROM dbo.lake_fish lf WHERE lf.lake_Id = d.lake_id AND lf.fish_Id = @fish_id)
+      FROM ( SELECT p.lake_id, MIN(@p.STDistance(geography::Point(p.lat, p.lon, 4326))) / 1000.0 AS km
+               FROM @pt p GROUP BY p.lake_id ) d
+     WHERE d.km <= @radius_km;
+
+    DECLARE @top TABLE ( lake_id uniqueidentifier NOT NULL PRIMARY KEY, km float NOT NULL, probability int NOT NULL
+                       , ord int NOT NULL );
+    INSERT INTO @top (lake_id, km, probability, ord)
+    SELECT TOP (@limit) h.lake_id, h.km, h.probability
+         , ROW_NUMBER() OVER (ORDER BY h.km, h.probability DESC, l.lake_name, h.lake_id)
+      FROM @hit h
+      JOIN dbo.lake l ON l.lake_id = h.lake_id
+     ORDER BY h.km, h.probability DESC, l.lake_name, h.lake_id;
+
+    -- the linked stations in one pass (WaterStation has no lakeId index; one scan beats one per item)
+    DECLARE @st TABLE ( lake_id uniqueidentifier NOT NULL, sid int NOT NULL, PRIMARY KEY (lake_id, sid) );
+    INSERT INTO @st (lake_id, sid)
+    SELECT DISTINCT w.lakeId, w.sid FROM dbo.WaterStation w JOIN @top t ON t.lake_id = w.lakeId;
+
+    RETURN (
+        SELECT @fish_id AS fishId
+             , CAST(ROUND(@lat, 5) AS decimal(9, 5)) AS lat
+             , CAST(ROUND(@lon, 5) AS decimal(10, 5)) AS lon
+             , CAST(ROUND(@radius_km, 1) AS decimal(5, 1)) AS radiusKm
+             , @limit AS limit
+             , (SELECT COUNT(*) FROM @hit) AS total
+             , JSON_QUERY(ISNULL((
+                   SELECT t.lake_id                                   AS lakeId
+                        , l.lake_name                                 AS lakeName
+                        , CASE WHEN l.alt_name = l.lake_name THEN NULL ELSE l.alt_name END AS altName
+                        , l.locType                                   AS locType
+                        , loc.country                                 AS country
+                        , loc.state                                   AS state
+                        , t.probability                               AS probability
+                        , CAST(ROUND(t.km, 1) AS decimal(9, 1))       AS distanceKm
+                        , JSON_QUERY(ISNULL(( SELECT N'[' + STRING_AGG(CONVERT(nvarchar(12), w.sid), N',')
+                                                            WITHIN GROUP (ORDER BY w.sid) + N']'
+                                                FROM @st w WHERE w.lake_id = t.lake_id ), N'[]')) AS sids
+                     FROM @top t
+                     JOIN dbo.lake l ON l.lake_id = t.lake_id
+                     OUTER APPLY ( SELECT COALESCE(RTRIM(s.Country), RTRIM(m.Country)) AS country
+                                        , COALESCE(RTRIM(s.State),   RTRIM(m.State))   AS state
+                                     FROM (SELECT 1 AS one) x
+                                     LEFT JOIN dbo.Tributaries s ON s.Main_Lake_id = t.lake_id AND s.side = 16
+                                     LEFT JOIN dbo.Tributaries m ON m.Main_Lake_id = t.lake_id AND m.side = 32 ) loc
+                    ORDER BY t.ord
                       FOR JSON PATH, INCLUDE_NULL_VALUES
                ), N'[]')) AS items
            FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
@@ -2258,36 +2357,6 @@ AS
         (SELECT fish_image_id, fish_image_gender, fish_image_juvenile
          FROM dbo.fish_image
          WHERE fish_id = @fish_id);
-GO
-------------------------------------------------------------------------------
-IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_map_handler' AND xtype = 'FN')
-    DROP function dbo.fn_lake_map_handler
-GO
--- used in ~/Editor/HandlerImage.ashx to serve one attached map/document by id for its owner
--- SELECT dbo.fn_lake_map_handler( 'fc0d917b-d053-11d8-92e2-080020a0f4c9', 7 )
-CREATE FUNCTION dbo.fn_lake_map_handler( @owner uniqueidentifier, @map_id int )
-RETURNS varbinary(max) WITH SCHEMABINDING
-BEGIN
-    RETURN
-        (SELECT TOP 1 lake_map_pic FROM dbo.lake_map
-            WHERE lake_map_id = @map_id AND lake_map_ownerid = @owner);
-END
-GO
-------------------------------------------------------------------------------
-IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_map_list' AND xtype = 'IF')
-    DROP function dbo.fn_lake_map_list
-GO
--- used in ~/Editor/LakeMap.aspx to list every map/document/link attached to a water body
--- SELECT * FROM dbo.fn_lake_map_list( 'fc0d917b-d053-11d8-92e2-080020a0f4c9' )
-CREATE FUNCTION dbo.fn_lake_map_list( @owner uniqueidentifier )
-RETURNS  TABLE
-  WITH SCHEMABINDING
-AS
-  RETURN
-        (SELECT lake_map_id, lake_map_type, lake_map_kind, lake_map_source, lake_map_author,
-                lake_map_link, lake_map_label, lake_map_stamp
-         FROM dbo.lake_map
-         WHERE lake_map_ownerid = @owner);
 GO
 ------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_fish_document' AND xtype = 'IF')
@@ -5338,48 +5407,6 @@ BEGIN
 END
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
---     SELECT dbo.fn_lake_maps_json('a55caadf-2892-e811-9104-00155d007b12');
-IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_maps_json' AND xtype = 'FN')
-    DROP function dbo.fn_lake_maps_json
-GO
--- fn_lake_maps_json : the Maps tab (LakeMap.aspx) — the lake_map attachments, each file's bytes
--- embedded base64 (an external-link attachment has NULL/empty pic).
-CREATE FUNCTION dbo.fn_lake_maps_json( @lake_id uniqueidentifier )
-RETURNS NVARCHAR(MAX)
-AS
-BEGIN
-    RETURN
-    (
-        SELECT TOP 1
-            CONVERT(varchar(36), l.lake_id) AS guid,
-            l.lake_name                     AS lakeName,
-            JSON_QUERY(ISNULL((
-                SELECT
-                    m.lake_map_id                              AS id,
-                    m.lake_map_source                          AS source,
-                    m.lake_map_author                          AS author,
-                    m.lake_map_link                            AS link,
-                    m.lake_map_label                           AS label,
-                    m.lake_map_location                        AS location,
-                    m.lake_map_lat                             AS lat,
-                    m.lake_map_lon                             AS lon,
-                    m.lake_map_type                            AS type,
-                    m.lake_map_kind                            AS kind,
-                    m.lake_map_tag                             AS tag,
-                    CONVERT(varchar(10), m.lake_map_stamp, 23) AS date,
-                    m.lake_map_pic                             AS pic
-                FROM dbo.lake_map m
-                WHERE m.lake_map_ownerid = l.lake_id
-                ORDER BY m.lake_map_stamp
-                FOR JSON PATH, INCLUDE_NULL_VALUES
-            ), N'[]')) AS maps
-        FROM dbo.lake l
-        WHERE l.lake_id = @lake_id
-        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
-    );
-END
-GO
------------------------------------------------------------------------------------------------------------------------------------------------
 --     SELECT dbo.fn_lake_source_json('a55caadf-2892-e811-9104-00155d007b12');
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_source_json' AND xtype = 'FN')
     DROP function dbo.fn_lake_source_json
@@ -5602,302 +5629,41 @@ BEGIN
 END
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
---     SELECT dbo.fn_lake_barriers_json('eba567df-2892-e811-9104-00155d007b12');   -- Nepisiguit River (NB)
-IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_barriers_json' AND xtype = 'FN')
-    DROP FUNCTION dbo.fn_lake_barriers_json
+--     SELECT dbo.fn_lake_names_json(N'["eba567df-2892-e811-9104-00155d007b12"]');
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_names_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_lake_names_json
 GO
--- fn_lake_barriers_json : the waterfalls (dbo.lake_waterfall) and dams (dbo.lake_dam) linked to one water body.
--- The single reader of those tables. No caller yet -- written for docapi's water-body endpoints and the MCP
--- water-body tools (JdbcRiverQueryRepository); name the caller here once it exists.
--- Returns NULL for an unknown water body, else
---   {"guid","lakeName",
---    "waterfalls":[{ "id","name","type","CGNDB","chnFeatureId","cabdId","lat","lon","province","linkMethod","linkDistanceM" }],
---    "dams":      [ same fields ]}
--- Each array is [] when empty; named features first by name, then unnamed (CHN-only, name null) by position.
--- linkMethod says how the link was made (chn_network / chn_polygon / name_near / manual); a caller can treat
--- name_near (name match within 10-50 km) as less certain than the CHN-based links.
-CREATE FUNCTION dbo.fn_lake_barriers_json( @lake_id uniqueidentifier )
+-- fn_lake_names_json : name and type of the water bodies in a list, for map layers that come from MySQL envmap, which
+-- has no lake table. One call per answer, however many water bodies it holds (a map box: up to 2000).
+-- Caller: docapi JdbcLakeNameRepository (GET /api/v1/map/shapes, GET /api/v1/river/barriers/{guid}).
+-- @lake_ids: a JSON array of GUID strings. Returns [{"lakeId","lakeName","locType"}], each water body once; entries
+-- that are not GUIDs or not in dbo.lake are left out; [] for NULL, text that is not JSON, or no match.
+CREATE FUNCTION dbo.fn_lake_names_json( @lake_ids nvarchar(max) )
 RETURNS nvarchar(max)
 AS
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM dbo.lake WHERE lake_id = @lake_id)
-        RETURN NULL;
+    IF ISNULL(ISJSON(@lake_ids), 0) <> 1
+        RETURN N'[]';
 
-    RETURN (
-        SELECT CONVERT(varchar(36), l.lake_id) AS guid
+    RETURN ISNULL((
+        SELECT CONVERT(varchar(36), l.lake_id) AS lakeId
              , l.lake_name                     AS lakeName
-             , JSON_QUERY(ISNULL((
-                   SELECT CONVERT(varchar(36), w.lake_waterfall_id) AS id
-                        , w.lake_waterfall_name                     AS name
-                        , w.lake_waterfall_type                     AS type
-                        , RTRIM(w.CGNDB)                            AS [CGNDB]
-                        , CONVERT(varchar(36), w.chn_feature_id)    AS chnFeatureId
-                        , w.cabd_id                                 AS cabdId
-                        , w.lat                                     AS lat
-                        , w.lon                                     AS lon
-                        , w.province                                AS province
-                        , w.link_method                             AS linkMethod
-                        , w.link_distance_m                         AS linkDistanceM
-                     FROM dbo.lake_waterfall w
-                    WHERE w.lake_id = @lake_id
-                    ORDER BY CASE WHEN w.lake_waterfall_name IS NULL THEN 1 ELSE 0 END, w.lake_waterfall_name, w.lat, w.lon
-                      FOR JSON PATH, INCLUDE_NULL_VALUES
-               ), N'[]')) AS waterfalls
-             , JSON_QUERY(ISNULL((
-                   SELECT CONVERT(varchar(36), d.lake_dam_id)       AS id
-                        , d.lake_dam_name                           AS name
-                        , d.lake_dam_type                           AS type
-                        , RTRIM(d.CGNDB)                            AS [CGNDB]
-                        , CONVERT(varchar(36), d.chn_feature_id)    AS chnFeatureId
-                        , d.cabd_id                                 AS cabdId
-                        , d.lat                                     AS lat
-                        , d.lon                                     AS lon
-                        , d.province                                AS province
-                        , d.link_method                             AS linkMethod
-                        , d.link_distance_m                         AS linkDistanceM
-                     FROM dbo.lake_dam d
-                    WHERE d.lake_id = @lake_id
-                    ORDER BY CASE WHEN d.lake_dam_name IS NULL THEN 1 ELSE 0 END, d.lake_dam_name, d.lat, d.lon
-                      FOR JSON PATH, INCLUDE_NULL_VALUES
-               ), N'[]')) AS dams
+             , l.locType                       AS locType
           FROM dbo.lake l
-         WHERE l.lake_id = @lake_id
-           FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
-    );
+         WHERE l.lake_id IN (SELECT TRY_CONVERT(uniqueidentifier, j.[value]) FROM OPENJSON(@lake_ids) j)
+         ORDER BY l.lake_id
+           FOR JSON PATH, INCLUDE_NULL_VALUES
+    ), N'[]');
 END
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
---     SELECT * FROM dbo.fn_lake_barrier_map('c9b567df-2892-e811-9104-00155d007b12');   -- Petitcodiac River (NB)
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_dam_map' AND xtype = 'IF')
     DROP FUNCTION dbo.fn_lake_dam_map            -- replaced by fn_lake_barrier_map (dams + waterfalls)
 GO
+-- fn_lake_barrier_map removed (group D, 2026-12-07): dams, waterfalls and shapes live on MySQL envmap only, and their
+-- symbol angle (bar_deg) is computed by mysql/envmap/load/barrier_angle.py, a port of this function.
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_barrier_map' AND xtype = 'IF')
     DROP FUNCTION dbo.fn_lake_barrier_map
-GO
--- fn_lake_barrier_map : the dams (dbo.lake_dam) and waterfalls (dbo.lake_waterfall) of one water body, each with the
--- angle of the short symbol the map draws for it (dam: a bar, waterfall: a wave).
--- Caller: fishfind-frontend Resources/wfRiverViewer.aspx.cs GetBarrierPoints (river viewer General-tab map).
--- Columns: barrier ('dam' / 'waterfall'), id, name, type, lat, lon, kind ('line' / 'outline' / NULL), bar_deg.
--- bar_deg is the CSS clockwise rotation (0..179) of a horizontal symbol: ACROSS the river centre line (Lake_Shape_type 1,
--- preferred when the water body has one), ALONG the lake outline (type 2). NULL when the water body has no shape.
--- How: the nearest shape is clipped to 1 km around the point in geography (a 170k-point reservoir outline is otherwise
--- seconds per point), turned into planar lon/lat geometry (a polygon into its boundary), and the direction of the ~50 m
--- piece of that line nearest the point gives the angle; dx is scaled by cos(lat) so it matches the Web Mercator screen.
--- Tests: UNIT_TESTS/unit_test@LakeBarrierMap.sql.
-CREATE FUNCTION dbo.fn_lake_barrier_map( @lake_id uniqueidentifier )
-RETURNS TABLE
-AS RETURN
-(
-    SELECT d.barrier
-         , d.id
-         , d.name
-         , d.type
-         , d.lat
-         , d.lon
-         , s.kind
-         , CASE WHEN v.dx IS NULL OR (ABS(v.dx) < 1e-12 AND ABS(v.dy) < 1e-12) THEN NULL
-                ELSE ((CAST(ROUND(-(DEGREES(ATN2(v.dy, v.dx)) + CASE s.kind WHEN 'line' THEN 90 ELSE 0 END), 0) AS int) % 180) + 180) % 180
-            END AS bar_deg
-      FROM (SELECT 'dam' AS barrier, lake_dam_id AS id, lake_dam_name AS name, lake_dam_type AS type, lat, lon, lake_id
-              FROM dbo.lake_dam WHERE lake_id = @lake_id
-            UNION ALL
-            SELECT 'waterfall', lake_waterfall_id, lake_waterfall_name, lake_waterfall_type, lat, lon, lake_id
-              FROM dbo.lake_waterfall WHERE lake_id = @lake_id) d
-     CROSS APPLY (SELECT geography::Point(d.lat, d.lon, 4326) AS gp) p
-     OUTER APPLY (
-        SELECT TOP 1 CASE ls.Lake_Shape_type WHEN 1 THEN 'line' ELSE 'outline' END AS kind, ls.Lake_Shape_shape AS shp
-          FROM dbo.Lake_Shape ls
-         WHERE ls.lake_id = d.lake_id AND ls.Lake_Shape_type IN (1, 2)
-           AND ls.Lake_Shape_shape.STGeometryType() IN ('LineString', 'MultiLineString', 'Polygon', 'MultiPolygon')
-         ORDER BY ls.Lake_Shape_type, ls.Lake_Shape_shape.STDistance(p.gp)
-     ) s
-     OUTER APPLY (SELECT s.shp.STIntersection(p.gp.STBuffer(1000)) AS clip) cl
-     OUTER APPLY (SELECT CASE WHEN cl.clip.STDimension() = 2 THEN g.geo.STBoundary() ELSE g.geo END AS ln
-                    FROM (SELECT geometry::STGeomFromWKB(cl.clip.STAsBinary(), 4326).MakeValid() AS geo) g
-                   WHERE cl.clip.STIsEmpty() = 0) lq
-     -- ShortestLineTo is EMPTY when the point lies on the line (the usual CHN case): the point itself is then the spot.
-     OUTER APPLY (SELECT CASE WHEN lq.ln.STDistance(gd.p) = 0 THEN gd.p ELSE lq.ln.ShortestLineTo(gd.p).STStartPoint() END AS q
-                    FROM (SELECT geometry::Point(d.lon, d.lat, 4326) AS p) gd) n
-     OUTER APPLY (SELECT lq.ln.STIntersection(n.q.STBuffer(0.0005)) AS pc) c
-     OUTER APPLY (SELECT TOP 1 c.pc.STGeometryN(k.i) AS seg
-                    FROM (VALUES (1), (2), (3), (4), (5), (6), (7), (8)) k(i)
-                   WHERE k.i <= c.pc.STNumGeometries()
-                   ORDER BY c.pc.STGeometryN(k.i).STDistance(n.q)) sg
-     OUTER APPLY (SELECT (sg.seg.STEndPoint().STX - sg.seg.STStartPoint().STX) * COS(RADIANS(d.lat)) AS dx
-                       , sg.seg.STEndPoint().STY - sg.seg.STStartPoint().STY AS dy) v
-);
-GO
------------------------------------------------------------------------------------------------------------------------------------------------
---     SELECT * FROM dbo.fn_shape_geojson_parts(geography::STGeomFromText('LINESTRING(-66 47, -65.9 47.1)', 4326));
-IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_shape_geojson_parts' AND xtype = 'IF')
-    DROP FUNCTION dbo.fn_shape_geojson_parts
-GO
--- fn_shape_geojson_parts : one geography as GeoJSON geometries, one row per part: (part, gtype, coordinates).
--- The one WKT -> GeoJSON converter for Lake_Shape. Called by dbo.fn_lake_shape_geojson (one water body, river-viewer
--- map) and dbo.fn_shapes_bbox_geojson (map tiles, docapi GET /api/v1/map/shapes for the envfish-droid app).
--- A GeometryCollection (what geography Reduce can make of a polygon with small islands) is split into its parts
--- (part = 1..n; a plain geometry is part 0). Only LineString / MultiLineString / Polygon / MultiPolygon rows are
--- returned; points and empty parts are left out. coordinates is the GeoJSON coordinates array as text, [lon, lat].
--- WKT -> GeoJSON coordinates: protect ring/part separators "), (", turn point separators ", " into "],[", open/close
--- the innermost lists (a "(" before a number, a ")" after one) as "[[" / "]]", then the remaining parens to brackets
--- and the space inside each point to a comma.
-CREATE FUNCTION dbo.fn_shape_geojson_parts( @g geography )
-RETURNS TABLE
-AS
-RETURN
-    SELECT p.part, t.gtype, c6.v AS coordinates
-      FROM (SELECT @g AS g, 0 AS part
-             WHERE @g.STGeometryType() <> 'GeometryCollection'
-            UNION ALL
-            SELECT @g.STGeometryN(n.n), n.n
-              FROM (SELECT TOP (CASE WHEN @g.STGeometryType() = 'GeometryCollection' THEN @g.STNumGeometries() ELSE 0 END)
-                           ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n
-                      FROM       (VALUES (0),(0),(0),(0),(0),(0),(0),(0),(0),(0)) a(x)
-                      CROSS JOIN (VALUES (0),(0),(0),(0),(0),(0),(0),(0),(0),(0)) b(x)
-                      CROSS JOIN (VALUES (0),(0),(0),(0),(0),(0),(0),(0),(0),(0)) c(x)
-                      CROSS JOIN (VALUES (0),(0),(0),(0),(0),(0),(0),(0),(0),(0)) d(x)
-                      CROSS JOIN (VALUES (0),(0),(0),(0),(0),(0),(0),(0),(0),(0)) e(x)) n) p
-     CROSS APPLY (SELECT p.g.STGeometryType() AS gtype, p.g.STAsText() AS wkt) t
-     CROSS APPLY (SELECT REPLACE(REPLACE(SUBSTRING(t.wkt, CHARINDEX('(', t.wkt), LEN(t.wkt)), '), (', ')|('), ', ', '],[') AS v) c2
-     CROSS APPLY (SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c2.v,
-                      '(-', '[[-'), '(0', '[[0'), '(1', '[[1'), '(2', '[[2'), '(3', '[[3'), '(4', '[[4'),
-                      '(5', '[[5'), '(6', '[[6'), '(7', '[[7'), '(8', '[[8'), '(9', '[[9') AS v) c3
-     CROSS APPLY (SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c3.v,
-                      '0)', '0]]'), '1)', '1]]'), '2)', '2]]'), '3)', '3]]'), '4)', '4]]'),
-                      '5)', '5]]'), '6)', '6]]'), '7)', '7]]'), '8)', '8]]'), '9)', '9]]') AS v) c4
-     CROSS APPLY (SELECT REPLACE(REPLACE(REPLACE(REPLACE(c4.v, '|', ','), '(', '['), ')', ']'), ' ', ',') AS v) c6
-     WHERE t.gtype IN ('LineString', 'MultiLineString', 'Polygon', 'MultiPolygon')
-       AND p.g.STIsEmpty() = 0;
-GO
------------------------------------------------------------------------------------------------------------------------------------------------
---     SELECT dbo.fn_lake_shape_geojson('eba567df-2892-e811-9104-00155d007b12', NULL);   -- Nepisiguit River (NB), full detail
---     SELECT dbo.fn_lake_shape_geojson('7B69A194-BA36-11D8-92E2-080020A0F4C9', 3000);   -- Great Slave Lake, map detail
-IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_shape_geojson' AND xtype = 'FN')
-    DROP FUNCTION dbo.fn_lake_shape_geojson
-GO
--- fn_lake_shape_geojson : the shapes of one water body (dbo.Lake_Shape) as a GeoJSON FeatureCollection, for drawing on a
--- map (Leaflet L.geoJSON). Geometries come from dbo.fn_shape_geojson_parts (shared with dbo.fn_shapes_bbox_geojson).
--- Called by: fishfind-frontend Resources/wfRiverViewer.aspx.cs GetShapeGeoJson (General-tab map, @detail 3000).
--- Returns NULL for an unknown water body, else
---   {"type":"FeatureCollection","guid","lakeName",
---    "features":[{"type":"Feature","properties":{"id","kind"},"geometry":{"type","coordinates"}}]}
--- kind: "line" (Lake_Shape_type 1, river centre line), "outline" (2, water-body polygon), "shape" (other / NULL).
--- geometry.type is LineString / MultiLineString / Polygon / MultiPolygon; other geometry types are left out.
--- @detail: NULL or <= 0 = the shapes as stored. Otherwise each shape is simplified (geography Reduce) with one tolerance
--- for the whole water body, its total line length + perimeter / @detail metres, so the output stays near @detail
--- vertices whatever the size (Great Slave Lake: 233,733 stored -> ~1,400 at 3000, 6 MB -> 64 KB).
--- Reduce can turn a polygon with islands into a GeometryCollection (small islands collapse to points/lines); such a
--- result is split into its parts, one feature each, and the parts of the types above are kept.
--- Coordinates are [lon, lat] (GeoJSON order, which is also the order STAsText writes for geography).
-CREATE FUNCTION dbo.fn_lake_shape_geojson( @lake_id uniqueidentifier, @detail int )
-RETURNS nvarchar(max)
-AS
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM dbo.lake WHERE lake_id = @lake_id)
-        RETURN NULL;
-
-    DECLARE @tol float = NULL;
-    IF @detail > 0
-        SELECT @tol = SUM(s.Lake_Shape_shape.STLength()) / @detail FROM dbo.Lake_Shape s WHERE s.lake_id = @lake_id;
-
-    RETURN (
-        SELECT 'FeatureCollection'               AS [type]
-             , CONVERT(varchar(36), l.lake_id)   AS guid
-             , l.lake_name                       AS lakeName
-             , JSON_QUERY(ISNULL((
-                   SELECT 'Feature'                AS [type]
-                        , s.Lake_Shape_id          AS [properties.id]
-                        , CASE s.Lake_Shape_type WHEN 1 THEN 'line' WHEN 2 THEN 'outline' ELSE 'shape' END AS [properties.kind]
-                        , p.gtype                  AS [geometry.type]
-                        , JSON_QUERY(p.coordinates) AS [geometry.coordinates]
-                     FROM dbo.Lake_Shape s
-                    CROSS APPLY dbo.fn_shape_geojson_parts(CASE WHEN @tol > 0 THEN s.Lake_Shape_shape.Reduce(@tol) ELSE s.Lake_Shape_shape END) p
-                    WHERE s.lake_id = @lake_id
-                    ORDER BY s.Lake_Shape_type, s.Lake_Shape_id, p.part
-                      FOR JSON PATH
-               ), N'[]')) AS features
-          FROM dbo.lake l
-         WHERE l.lake_id = @lake_id
-           FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
-    );
-END
-GO
------------------------------------------------------------------------------------------------------------------------------------------------
---     SELECT dbo.fn_shapes_bbox_geojson(-114.6, 61.0, -113.8, 61.4, 10, NULL);   -- part of Great Slave Lake at zoom 10
-IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_shapes_bbox_geojson' AND xtype = 'FN')
-    DROP FUNCTION dbo.fn_shapes_bbox_geojson
-GO
--- fn_shapes_bbox_geojson : the water-body shapes (dbo.Lake_Shape: lake outlines, river lines) crossing a bounding box,
--- simplified for a map zoom level, as a GeoJSON FeatureCollection. For the envfish-droid app's map (TODO P0-10).
--- Called by: efj-backend docapi JdbcMapQueryRepository.shapes (GET /api/v1/map/shapes).
--- @west/@south/@east/@north: degrees (WGS 84). NULL for a box that is not one: a NULL edge, west >= east, south >= north,
--- latitude outside -85..85, longitude outside -180..180, or wider/taller than 5 degrees (too much for one request;
--- the app asks for smaller boxes at low zoom). Boxes do not cross the antimeridian.
--- @zoom: web-map zoom 0..22 (clamped). One screen pixel at that zoom (256-px tiles, the box's middle latitude) is the
--- simplification tolerance in metres: each shape is Reduce()d by it, and a shape shorter than 2 pixels in total
--- (line length / perimeter) is left out, being invisible at that zoom.
--- @limit: most features, longest first (default 500, 1..2000). truncated = true when more shapes crossed the box.
--- Returns {"type":"FeatureCollection","bbox":[w,s,e,n],"zoom","toleranceM","truncated",
---          "features":[{"type":"Feature","properties":{"id","lakeId","lakeName","locType","kind"},"geometry":{...}}]}
--- kind: "line" (Lake_Shape_type 1), "outline" (2), "shape" (other / NULL); geometry types and parts as in
--- dbo.fn_shape_geojson_parts. Shapes are whole, not clipped to the box: a long river comes back in full.
-CREATE FUNCTION dbo.fn_shapes_bbox_geojson( @west float, @south float, @east float, @north float, @zoom int, @limit int )
-RETURNS nvarchar(max)
-AS
-BEGIN
-    IF @west IS NULL OR @south IS NULL OR @east IS NULL OR @north IS NULL
-       OR @west >= @east OR @south >= @north
-       OR @west < -180 OR @east > 180 OR @south < -85 OR @north > 85
-       OR @east - @west > 5 OR @north - @south > 5
-        RETURN NULL;
-
-    DECLARE @z int = CASE WHEN @zoom IS NULL OR @zoom < 0 THEN 0 WHEN @zoom > 22 THEN 22 ELSE @zoom END;
-    DECLARE @max int = CASE WHEN @limit IS NULL OR @limit < 1 THEN 500 WHEN @limit > 2000 THEN 2000 ELSE @limit END;
-    -- metres per pixel of a 256-px web-mercator tile at zoom @z and the box's middle latitude
-    DECLARE @tol float = 156543.03392 * COS(RADIANS((@south + @north) / 2)) / POWER(CAST(2 AS float), @z);
-    -- exterior ring counter-clockwise (west-south, east-south, east-north, west-north): the inside is the box
-    DECLARE @box geography = geography::STGeomFromText(CONCAT('POLYGON((',
-              STR(@west, 12, 7), ' ', STR(@south, 12, 7), ', ', STR(@east, 12, 7), ' ', STR(@south, 12, 7), ', ',
-              STR(@east, 12, 7), ' ', STR(@north, 12, 7), ', ', STR(@west, 12, 7), ' ', STR(@north, 12, 7), ', ',
-              STR(@west, 12, 7), ' ', STR(@south, 12, 7), '))'), 4326);
-
-    DECLARE @hit TABLE (lake_id uniqueidentifier, id int, len float, PRIMARY KEY (lake_id, id));
-    INSERT INTO @hit (lake_id, id, len)
-    SELECT s.lake_id, s.Lake_Shape_id, s.Lake_Shape_shape.STLength()
-      FROM dbo.Lake_Shape s
-     WHERE s.Lake_Shape_shape.STIntersects(@box) = 1;
-
-    DECLARE @total int = (SELECT COUNT(*) FROM @hit WHERE len >= 2 * @tol);
-
-    RETURN (
-        SELECT 'FeatureCollection'                                AS [type]
-             , JSON_QUERY(CONCAT('[', CAST(@west AS decimal(10, 6)), ',', CAST(@south AS decimal(10, 6)), ',',
-                                      CAST(@east AS decimal(10, 6)), ',', CAST(@north AS decimal(10, 6)), ']')) AS bbox
-             , @z                                                 AS zoom
-             , CAST(ROUND(@tol, 2) AS decimal(12, 2))             AS toleranceM
-             , CAST(CASE WHEN @total > @max THEN 1 ELSE 0 END AS bit) AS truncated
-             , JSON_QUERY(ISNULL((
-                   SELECT 'Feature'                                AS [type]
-                        , s.Lake_Shape_id                          AS [properties.id]
-                        , CONVERT(varchar(36), s.lake_id)          AS [properties.lakeId]
-                        , l.lake_name                              AS [properties.lakeName]
-                        , l.locType                                AS [properties.locType]
-                        , CASE s.Lake_Shape_type WHEN 1 THEN 'line' WHEN 2 THEN 'outline' ELSE 'shape' END AS [properties.kind]
-                        , p.gtype                                  AS [geometry.type]
-                        , JSON_QUERY(p.coordinates)                AS [geometry.coordinates]
-                     FROM (SELECT TOP (@max) h.lake_id, h.id, h.len
-                             FROM @hit h
-                            WHERE h.len >= 2 * @tol
-                            ORDER BY h.len DESC, h.lake_id, h.id) h
-                     JOIN dbo.Lake_Shape s ON s.lake_id = h.lake_id AND s.Lake_Shape_id = h.id
-                     JOIN dbo.lake l       ON l.lake_id = s.lake_id
-                    CROSS APPLY dbo.fn_shape_geojson_parts(s.Lake_Shape_shape.Reduce(@tol)) p
-                    ORDER BY h.len DESC, h.lake_id, h.id, p.part
-                      FOR JSON PATH
-               ), N'[]'))                                         AS features
-           FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
-    );
-END
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
 --     SELECT dbo.fn_lake_fishing_json('a55caadf-2892-e811-9104-00155d007b12');
@@ -6009,8 +5775,8 @@ IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_view_json' AND xtype =
 GO
 -- fn_lake_view_json : the View tab (Resources/wfRiverViewer.aspx, public read-only) — the composed
 -- river-view data: the vw_lake row (source/mouth detail + resolved location) plus the assigned fish,
--- the photo gallery (base64) and the water body's waterfalls and dams (the two arrays of
--- dbo.fn_lake_barriers_json; empty when none). mouthRoad is the nearest named road to the mouth
+-- and the photo gallery (base64). Waterfalls and dams are not here: they live in MySQL envmap, and docapi
+-- (1.47.0) and the portals' "Save JSON" add them from there. mouthRoad is the nearest named road to the mouth
 -- (dbo.Tributaries.road of the side-32 row, NRN / TIGER within 10 km; null when none). Anchored on dbo.lake, so vw_lake columns are null for a
 -- water body lacking its source/mouth Tributaries placeholders, but the core still exports.
 -- Callers: fishfind-frontend Editor/HandlerImage.ashx (?lakejson=<guid>&tab=view, the admin "Save JSON"
@@ -6095,13 +5861,10 @@ BEGIN
                 WHERE i.lake_image_ownerid = l.lake_id
                 ORDER BY i.lake_image_stamp
                 FOR JSON PATH, INCLUDE_NULL_VALUES
-            ), N'[]')) AS images,
-            JSON_QUERY(b.doc, '$.waterfalls') AS waterfalls,
-            JSON_QUERY(b.doc, '$.dams')       AS dams
+            ), N'[]')) AS images
         FROM dbo.lake l
         LEFT JOIN dbo.vw_lake v ON v.lake_id = l.lake_id
         LEFT JOIN dbo.Tributaries mt ON mt.Main_Lake_id = l.lake_id AND mt.side = 32
-        OUTER APPLY (SELECT dbo.fn_lake_barriers_json(l.lake_id) AS doc) b
         WHERE l.lake_id = @lake_id
         FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
     );
@@ -7206,6 +6969,46 @@ AS RETURN
 )
 GO
 
+SET QUOTED_IDENTIFIER ON
+GO
+SET ANSI_NULLS ON
+GO
+-- Account portal contracts. Callers: Core EmailSignIn, AccountProfile, ConfirmEmail,
+-- local registration and MobileSession/gateway credential services. No table access in web code.
+IF OBJECT_ID('dbo.fn_account_profile','IF') IS NOT NULL DROP FUNCTION dbo.fn_account_profile
+GO
+CREATE FUNCTION dbo.fn_account_profile(@id uniqueidentifier) RETURNS TABLE AS RETURN
+ SELECT id,userName,firstName,lastName,email,cell,country,postal,authType,deleted,suspended,stamp
+ FROM dbo.Users WHERE id=@id;
+GO
+IF OBJECT_ID('dbo.fn_account_id_by_email','IF') IS NOT NULL DROP FUNCTION dbo.fn_account_id_by_email
+GO
+CREATE FUNCTION dbo.fn_account_id_by_email(@email varchar(255)) RETURNS TABLE AS RETURN
+ SELECT id,email,deleted,stamp FROM dbo.Users WHERE email=@email;
+GO
+IF OBJECT_ID('dbo.fn_account_profile_validation','IF') IS NOT NULL DROP FUNCTION dbo.fn_account_profile_validation
+GO
+CREATE FUNCTION dbo.fn_account_profile_validation(@id uniqueidentifier,@email varchar(128),@cell bigint) RETURNS TABLE AS RETURN
+ SELECT CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.Users WHERE email=@email AND id<>@id) THEN 1 ELSE 0 END) AS email_taken,
+ CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.BannedUser WHERE email=@email) THEN 1 ELSE 0 END) AS email_banned,
+ CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.BannedUser WHERE cell=@cell) THEN 1 ELSE 0 END) AS cell_banned;
+GO
+IF OBJECT_ID('dbo.fn_email_login_token_age','FN') IS NOT NULL DROP FUNCTION dbo.fn_email_login_token_age
+GO
+CREATE FUNCTION dbo.fn_email_login_token_age(@email varchar(255)) RETURNS int AS
+BEGIN
+ RETURN (SELECT ISNULL(DATEDIFF(second,MAX(createdUtc),SYSUTCDATETIME()),999999) FROM dbo.EmailLoginToken WHERE email=@email);
+END
+GO
+IF OBJECT_ID('dbo.fn_account_gateway_credential','IF') IS NOT NULL DROP FUNCTION dbo.fn_account_gateway_credential
+GO
+CREATE FUNCTION dbo.fn_account_gateway_credential(@id uniqueidentifier,@stamp date) RETURNS TABLE AS RETURN
+ SELECT d.guid AS day_guid,u.prime AS user_prime,p.prime AS day_prime
+ FROM dbo.day_keys d
+ LEFT JOIN dbo.Users u ON u.id=@id AND u.prime<>0
+ LEFT JOIN dbo.Users_Prime p ON p.user_id=u.id AND p.prime<>0 AND p.day_year=CASE WHEN DATEPART(dayofyear,@stamp)>365 THEN 365 ELSE DATEPART(dayofyear,@stamp) END
+ WHERE d.stamp=@stamp;
+GO
 ------------------------------------------------------------------------------
 -- FishFind.PortalServices.SqlPortalFooterCounter.ReadAsync; original Site.Master
 -- VisitCounterQuery/ReadSingleString behavior. Read only; no counter increment.

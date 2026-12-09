@@ -1,0 +1,10 @@
+# envmap-tunnel: SSH client that carries the two envmap replication links between local mysql-local and the droplet.
+# Runs with --network container:mysql-local, so its forwards live in mysql-local's own 127.0.0.1 (nothing is exposed
+# on the host). See replication/README.md.
+FROM debian:trixie-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends openssh-client \
+ && rm -rf /var/lib/apt/lists/*
+COPY tunnel-entry.sh /usr/local/bin/tunnel-entry.sh
+RUN chmod 755 /usr/local/bin/tunnel-entry.sh
+ENTRYPOINT ["/usr/local/bin/tunnel-entry.sh"]

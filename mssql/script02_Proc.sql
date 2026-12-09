@@ -857,13 +857,16 @@ GO
 --   lake_fish     : species the survivor lacks (same fish + probability) are inserted, so TR_insLakes_Fish raises IsFish
 --                   and adds fish_location for its stations; a shared one keeps the survivor's row; lake_bytefish follows
 --   Lake_State    : a month the survivor has keeps its values and fills NULLs; other months move
---   Lake_Shape    : a shape type the survivor has is united with the merged row's; a type it lacks is moved
+--   Lake.line_m   : the larger of the two (gen_line_m.py later sets it from envmap's merged shapes)
 --   other tables  : WaterStation, spot, fish_spot, user_spot, catch_memo, catch_pending_fish, zone_regulations,
---                   regulations, fish_record, fish_Rule, lake_image, lake_map, lake_waterfall, lake_dam (duplicates of
---                   a survivor row are dropped where a unique key would refuse them)
--- Not here: MySQL news.lake_id (news lives in MySQL). After this merge, run the news half there with the same
--- arguments: CALL sp_MergeLakes('<fromLake>', '<toLake>') (mysql/script02_Proc.sql). envdata's station.lake_id
--- follows WaterStation by itself (the hourly full station mirror).
+--                   regulations, fish_record, fish_Rule, lake_image (duplicates of a survivor row are dropped where a
+--                   unique key would refuse them)
+-- Not here, two MySQL halves to run after this merge with the same water bodies:
+--   news.lake_id (news lives in MySQL): CALL sp_MergeLakes('<fromLake>', '<toLake>') (mysql/script02_Proc.sql);
+--   shapes, dams, waterfalls, map files (MySQL envmap, group D): CALL sp_merge_lakes('<fromLake>', '<toLake>', @r)
+--     (mysql/envmap/script02_Proc.sql; us_import/gen_merge_envmap.py writes it for a merge batch), then
+--     barrier_angle.py --update --lakes for the survivors.
+-- envdata's station.lake_id follows WaterStation by itself (the hourly full station mirror).
 -- One transaction (a savepoint inside a caller's); any error rolls the merge back and is raised. A merged row that is
 -- already gone is a no-op; a missing survivor or the same id twice is an error.
 create PROCEDURE dbo.sp_MergeLakes @fromLake uniqueidentifier, @toLake uniqueidentifier
@@ -934,6 +937,7 @@ BEGIN TRY
         , original_name    = COALESCE(NULLIF(t.original_name, N''), s.original_name)
         , state_id         = COALESCE(NULLIF(t.state_id, ''), s.state_id)
         , secondary_id     = COALESCE(t.secondary_id, @fromLake)
+        , line_m           = CASE WHEN s.line_m > ISNULL(t.line_m, 0) THEN s.line_m ELSE t.line_m END
     FROM dbo.lake t JOIN dbo.lake s ON s.lake_id = @fromLake
     WHERE t.lake_id = @toLake;
 
@@ -1046,22 +1050,7 @@ BEGIN TRY
      WHERE s.Lake_id = @fromLake AND EXISTS (SELECT 1 FROM dbo.Lake_State t WHERE t.Lake_id = @toLake AND t.month = s.month);
     UPDATE dbo.Lake_State SET Lake_id = @toLake WHERE Lake_id = @fromLake;
 
-    -- 6. shapes: unite a type the survivor has (into its first shape of that type), move the others
-    UPDATE k SET Lake_Shape_shape = k.Lake_Shape_shape.STUnion(u.shape), Lake_Shape_stamp = SYSUTCDATETIME()
-    FROM dbo.Lake_Shape k
-    JOIN (SELECT ISNULL(Lake_Shape_type, -1) AS typ, geography::UnionAggregate(Lake_Shape_shape) AS shape
-            FROM dbo.Lake_Shape WHERE lake_id = @fromLake GROUP BY ISNULL(Lake_Shape_type, -1)) u
-      ON u.typ = ISNULL(k.Lake_Shape_type, -1)
-    WHERE k.lake_id = @toLake
-      AND k.Lake_Shape_id = (SELECT MIN(x.Lake_Shape_id) FROM dbo.Lake_Shape x
-                              WHERE x.lake_id = @toLake AND ISNULL(x.Lake_Shape_type, -1) = u.typ);
-    DELETE s FROM dbo.Lake_Shape s
-     WHERE s.lake_id = @fromLake
-       AND EXISTS (SELECT 1 FROM dbo.Lake_Shape k WHERE k.lake_id = @toLake
-                                                    AND ISNULL(k.Lake_Shape_type, -1) = ISNULL(s.Lake_Shape_type, -1));
-    UPDATE dbo.Lake_Shape SET lake_id = @toLake WHERE lake_id = @fromLake;
-
-    -- 7. everything else that points at the merged row
+    -- 6. everything else that points at the merged row (shapes and barriers: envmap's sp_merge_lakes, see the header)
     UPDATE dbo.WaterStation       SET lakeid = @toLake                     WHERE lakeid = @fromLake;
     UPDATE dbo.spot               SET lake_id = @toLake                    WHERE lake_id = @fromLake;
     UPDATE dbo.fish_spot          SET lake_id = @toLake                    WHERE lake_id = @fromLake;
@@ -1071,13 +1060,7 @@ BEGIN TRY
     UPDATE dbo.zone_regulations   SET lake_id = @toLake                    WHERE lake_id = @fromLake;
     UPDATE dbo.fish_Rule          SET lake_id = @toLake                    WHERE lake_id = @fromLake;
     UPDATE dbo.lake_image         SET lake_image_ownerid = @toLake         WHERE lake_image_ownerid = @fromLake;
-    UPDATE dbo.lake_waterfall SET lake_id = @toLake, lake_waterfall_stamp = GETUTCDATE() WHERE lake_id = @fromLake;
-    UPDATE dbo.lake_dam       SET lake_id = @toLake, lake_dam_stamp = GETUTCDATE()       WHERE lake_id = @fromLake;
     -- unique keys that include the lake: drop the merged row's duplicates of a survivor row, move the rest
-    DELETE m FROM dbo.lake_map m
-     WHERE m.lake_map_ownerid = @fromLake
-       AND EXISTS (SELECT 1 FROM dbo.lake_map k WHERE k.lake_map_ownerid = @toLake AND k.lake_map_hash = m.lake_map_hash);
-    UPDATE dbo.lake_map SET lake_map_ownerid = @toLake WHERE lake_map_ownerid = @fromLake;
     DELETE r FROM dbo.fish_record r
      WHERE r.lake_id = @fromLake
        AND EXISTS (SELECT 1 FROM dbo.fish_record k WHERE k.lake_id = @toLake AND k.fish_id = r.fish_id AND k.stamp = r.stamp);
@@ -1507,66 +1490,6 @@ BEGIN CATCH
 END CATCH;
 GO
 --------------------------------------------------------------------------------------------------------------------------------------------------
-IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'sp_add_lake_map' AND xtype = 'P')
-    DROP PROCEDURE dbo.sp_add_lake_map
-GO
-
-/******
- * Used by ~/Editor/LakeMap.aspx to attach a map / document / image / external link to a water body.
- * The relationship lives on the row itself (lake_map_ownerid), so a water body can own MANY rows.
- * Dedup is per (owner, hash): the same file/link is stored once per water body, but the same file
- * may be attached to different water bodies. (Lake PHOTOS live in lake_image, not here.)
- *
- *    @lake_id   uniqueidentifier  - the owning water body (lake/river) guid
- *    @image     varbinary(max)    - the file bytes (0x / empty for an external "Link" entry)
- *    @type      int               - format code: 0 link, 1 jpg, 2 png, 8 pdf, 9 word, 10 xls, ...
- *    @kind      int               - editor category: 4 link, 1 map, 2 document, 8 image
- *    @link      nvarchar          - external URL (the payload for a "Link" entry; metadata otherwise)
- *    @label     nvarchar          - original file name (drives MIME/extension when served back)
- *
- *  Usage:
- *      EXEC sp_add_lake_map 'fc0d917b-d053-11d8-92e2-080020a0f4c9', 0xFF, 1, 1, N'src', N'author', N'http://x', N'map.jpg', N'loc', 40, -80, N'tag', '2026-01-01'
- */
-CREATE PROCEDURE [dbo].[sp_add_lake_map]
-    @lake_id uniqueidentifier, @image varbinary(max), @type int, @kind int,
-    @source nvarchar(255), @author nvarchar(255), @link nvarchar(255), @label nvarchar(255),
-    @location nvarchar(255), @lat float, @lon float, @tag nvarchar(255), @stamp nvarchar(255)
-AS
-SET NOCOUNT ON
-BEGIN TRY
-    DECLARE @mapId int;
-    DECLARE @newHash varbinary(256);
-
-    IF @lake_id IS NOT NULL
-    BEGIN
-        -- hash file bytes AND the link text so multiple distinct links (each with empty @image)
-        -- do not collide, while exact repeats of a file or link for the same owner are deduped
-        SET @newHash = HASHBYTES('SHA1', ISNULL(@image, 0x) + CAST(ISNULL(@link, N'') AS varbinary(800)));
-
-        SELECT @mapId = lake_map_id FROM dbo.lake_map
-        WHERE lake_map_ownerid = @lake_id AND lake_map_hash = @newHash;
-
-        IF @mapId IS NULL
-        BEGIN
-            INSERT INTO dbo.lake_map
-                ( lake_map_ownerid, lake_map_pic, lake_map_source, lake_map_author,
-                  lake_map_link, lake_map_label, lake_map_location, lake_map_lat, lake_map_lon,
-                  lake_map_type, lake_map_kind, lake_map_tag, lake_map_hash, lake_map_stamp )
-            VALUES
-                ( @lake_id, ISNULL(@image, 0x), @source, @author,
-                  @link, @label, @location, @lat, @lon,
-                  @type, @kind, @tag, @newHash, @stamp );
-            SET @mapId = SCOPE_IDENTITY();
-        END
-    END
-END TRY
-BEGIN CATCH
-    SELECT ERROR_NUMBER() AS ErrorNumber, ERROR_SEVERITY() AS ErrorSeverity,
-           ERROR_STATE() AS ErrorState, ERROR_PROCEDURE() AS ErrorProcedure,
-           ERROR_LINE() AS ErrorLine, ERROR_MESSAGE() AS ErrorMessage;
-END CATCH;
-GO
---------------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'sp_add_fish_document' AND xtype = 'P')
     DROP PROCEDURE dbo.sp_add_fish_document
 GO
@@ -1791,37 +1714,7 @@ END CATCH;
 GO
 ------------------------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'sp_add_lake_shape' AND xtype = 'P')
-    DROP PROCEDURE dbo.sp_add_lake_shape
-GO
-CREATE PROCEDURE sp_add_lake_shape @lake_id uniqueidentifier, @sourceLat float, @sourceLon float, @mouthLat float, @mouthLon float, @state char(2), @location nvarchar(255), @shape nvarchar(max), @num int
-WITH EXEC AS CALLER
-AS
-BEGIN TRY  
-  BEGIN TRANSACTION;  
-  SET NOCOUNT ON;
-  UPDATE Tributaries SET lat = @sourceLat, lon = @sourceLon, [State]=@state, Country='CA' WHERE ( lat IS NULL OR lon IS NULL ) AND side IN (16, 32) AND Lake_id = @lake_id AND Lake_id = Main_Lake_id
-  SET @location = RTRIM(@location)
-
-  IF LEN(@location) > 1
-      UPDATE Tributaries SET [location] = @location WHERE [location] IS NULL AND side IN (16, 32) AND Lake_id = @lake_id AND Lake_id = Main_Lake_id
-
-  IF DATALENGTH(@shape) > 1 AND @num > 2
-  BEGIN
-    -- a repeated call with the same line adds nothing
-    insert into Lake_Shape (lake_id, Lake_Shape_stamp, Lake_Shape_shape)
-        SELECT lake_id, getdate(), Lake_Shape_shape
-            FROM (SELECT @lake_id AS lake_id, geography::STGeomFromText( 'LINESTRING('+ @shape + ')' , 4326) AS Lake_Shape_shape)x
-            WHERE NOT EXISTS (SELECT 1 FROM Lake_Shape s WHERE s.lake_id = x.lake_id AND s.Lake_Shape_shape.STEquals(x.Lake_Shape_shape) = 1)
-  END
-  COMMIT TRANSACTION;
-END TRY
-BEGIN CATCH
-    IF @@TRANCOUNT > 0  
-        ROLLBACK TRANSACTION;  
-    declare @ErrorMessage sysname = ERROR_MESSAGE(), @ErrorSeverity int = ERROR_SEVERITY(), @ErrorState int = ERROR_STATE();
-    SELECT ERROR_NUMBER()    AS ErrorNumber,    @ErrorSeverity, @ErrorState, ERROR_PROCEDURE() AS ErrorProcedure, ERROR_LINE() AS ErrorLine,  @ErrorMessage;
-    RAISERROR(@ErrorMessage, @ErrorSeverity, @ErrorState);
-END CATCH;     
+    DROP PROCEDURE dbo.sp_add_lake_shape            -- removed (group C, 2026-12-07): no caller
 GO
 -------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'spAddFish' AND type = 'P')
@@ -5014,7 +4907,7 @@ GO
 -- candidates the longest lake name wins, then the nearest ("Utsimp Lake North Access" -> "Utsimp Lake North", not "Utsimp Lake").
 -- Only spots with a name and the zero guid are looked at, so a second run links nothing and the 2014 rows (no name) are never touched.
 -- @source limits it to one dataset (NULL = all); @apply = 0 only counts. Spots that match nothing stay un-assigned, coordinates kept.
--- Why by name: dbo.Lake_Shape holds shapes for very few Ontario water bodies (2026-11-09: 17 of 2,430 LIO points within 600 m of one).
+-- Why by name: envmap's Lake_Shape (then dbo.Lake_Shape) holds shapes for very few Ontario water bodies (2026-11-09: 17 of 2,430 LIO points within 600 m of one).
 --
 -- Called from: ontario_spots/Import-LioSpots.ps1 right after dbo.sp_spot_upsert; nothing in the web app.
 -- Covered by UNIT_TESTS/unit_test@SpotImport.sql.
@@ -5391,4 +5284,89 @@ IF @existing=0
 -- attempted non-existing assignment is still reported added. Do not replace existing evidence.
 SELECT CONVERT(varchar(36),@fish) AS fish_id,@fishName AS fish_name,
     CAST(CASE WHEN @existing>0 THEN 'exists' ELSE 'added' END AS varchar(10)) AS status;
+GO
+
+SET QUOTED_IDENTIFIER ON
+GO
+SET ANSI_NULLS ON
+GO
+-- Account portal contracts. Preserve inline ASPX SQL behavior; callers are the native
+-- EmailSignIn, AccountProfile and confirmation repositories. Transactions belong to callers.
+IF OBJECT_ID('dbo.sp_email_login_token_store','P') IS NOT NULL DROP PROCEDURE dbo.sp_email_login_token_store
+GO
+CREATE PROCEDURE dbo.sp_email_login_token_store @email varchar(255),@hash binary(32),@minutes int AS
+BEGIN
+ SET NOCOUNT ON;
+ DELETE dbo.EmailLoginToken WHERE expiresUtc<DATEADD(day,-1,SYSUTCDATETIME());
+ INSERT dbo.EmailLoginToken(email,tokenHash,expiresUtc) VALUES(@email,@hash,DATEADD(minute,@minutes,SYSUTCDATETIME()));
+END
+GO
+IF OBJECT_ID('dbo.sp_email_login_token_claim','P') IS NOT NULL DROP PROCEDURE dbo.sp_email_login_token_claim
+GO
+CREATE PROCEDURE dbo.sp_email_login_token_claim @hash binary(32) AS
+BEGIN
+ SET NOCOUNT ON;
+ UPDATE dbo.EmailLoginToken SET usedUtc=SYSUTCDATETIME() OUTPUT inserted.email
+ WHERE tokenHash=@hash AND usedUtc IS NULL AND expiresUtc>SYSUTCDATETIME();
+END
+GO
+IF OBJECT_ID('dbo.sp_email_change_token_store','P') IS NOT NULL DROP PROCEDURE dbo.sp_email_change_token_store
+GO
+CREATE PROCEDURE dbo.sp_email_change_token_store @id uniqueidentifier,@email varchar(128),@hash binary(32),@minutes int AS
+BEGIN
+ SET NOCOUNT ON;
+ DELETE dbo.EmailChangeToken WHERE userId=@id OR expiresUtc<SYSUTCDATETIME();
+ INSERT dbo.EmailChangeToken(userId,newEmail,tokenHash,expiresUtc) VALUES(@id,@email,@hash,DATEADD(minute,@minutes,SYSUTCDATETIME()));
+END
+GO
+IF OBJECT_ID('dbo.sp_account_email_confirm','P') IS NOT NULL DROP PROCEDURE dbo.sp_account_email_confirm
+GO
+CREATE PROCEDURE dbo.sp_account_email_confirm @hash binary(32) AS
+BEGIN
+ SET NOCOUNT ON;
+ DECLARE @claim TABLE(id uniqueidentifier,email varchar(128));
+ UPDATE dbo.EmailChangeToken SET usedUtc=SYSUTCDATETIME() OUTPUT inserted.userId,inserted.newEmail INTO @claim
+ WHERE tokenHash=@hash AND usedUtc IS NULL AND expiresUtc>SYSUTCDATETIME();
+ DECLARE @id uniqueidentifier,@email varchar(128); SELECT @id=id,@email=LTRIM(RTRIM(email)) FROM @claim;
+ IF @id IS NULL BEGIN SELECT CAST('expired' AS varchar(32)) AS status,CAST(NULL AS varchar(128)) AS email;RETURN;END
+ -- Legacy claims before checking uniqueness/bans. A refused confirmation is consumed too.
+ IF EXISTS(SELECT 1 FROM dbo.Users WHERE email=@email AND id<>@id) BEGIN SELECT 'taken' AS status,@email AS email;RETURN;END
+ IF EXISTS(SELECT 1 FROM dbo.BannedUser WHERE email=@email) BEGIN SELECT 'banned' AS status,@email AS email;RETURN;END
+ UPDATE dbo.Users SET email=@email WHERE id=@id;
+ SELECT 'ok' AS status,@email AS email;
+END
+GO
+IF OBJECT_ID('dbo.sp_account_profile_save','P') IS NOT NULL DROP PROCEDURE dbo.sp_account_profile_save
+GO
+CREATE PROCEDURE dbo.sp_account_profile_save @actor uniqueidentifier,@id uniqueidentifier,@first nvarchar(64),@last nvarchar(64),@name varchar(64),@cell bigint,@country char(2) AS
+BEGIN
+ SET NOCOUNT ON;
+ IF @actor IS NULL OR @actor='00000000-0000-0000-0000-000000000000' OR (@actor<>@id AND @actor NOT IN ('bb30165a-fd1a-4b54-b921-9334242c9bf6','ba497981-7f23-40a2-8b59-641dbe36f442'))
+ BEGIN RAISERROR('You are not allowed to edit this account.',16,1);RETURN;END
+ UPDATE dbo.Users SET firstName=@first,lastName=@last,userName=@name,cell=@cell,country=@country WHERE id=@id;
+END
+GO
+IF OBJECT_ID('dbo.sp_account_profile_delete','P') IS NOT NULL DROP PROCEDURE dbo.sp_account_profile_delete
+GO
+CREATE PROCEDURE dbo.sp_account_profile_delete @actor uniqueidentifier,@id uniqueidentifier AS
+BEGIN
+ SET NOCOUNT ON;
+ IF @actor IS NULL OR @actor='00000000-0000-0000-0000-000000000000' OR (@actor<>@id AND @actor NOT IN ('bb30165a-fd1a-4b54-b921-9334242c9bf6','ba497981-7f23-40a2-8b59-641dbe36f442'))
+ BEGIN RAISERROR('You are not allowed to delete this account.',16,1);RETURN;END
+ UPDATE dbo.Users SET deleted=1,deletedUtc=SYSUTCDATETIME() WHERE id=@id;
+ DELETE dbo.UserExternalLogin WHERE userId=@id;
+ DELETE dbo.EmailChangeToken WHERE userId=@id;
+END
+GO
+IF OBJECT_ID('dbo.sp_account_profile_ban','P') IS NOT NULL DROP PROCEDURE dbo.sp_account_profile_ban
+GO
+CREATE PROCEDURE dbo.sp_account_profile_ban @actor uniqueidentifier,@id uniqueidentifier AS
+BEGIN
+ SET NOCOUNT ON;
+ IF @actor IS NULL OR @actor NOT IN ('bb30165a-fd1a-4b54-b921-9334242c9bf6','ba497981-7f23-40a2-8b59-641dbe36f442') OR @actor=@id
+ BEGIN RAISERROR('You are not allowed to ban this account.',16,1);RETURN;END
+ INSERT dbo.BannedUser(userId,email,cell,bannedBy)
+ SELECT id,email,cell,@actor FROM dbo.Users u WHERE id=@id AND NOT EXISTS(SELECT 1 FROM dbo.BannedUser b WHERE b.email=u.email);
+ UPDATE dbo.Users SET suspended=1 WHERE id=@id;
+END
 GO
