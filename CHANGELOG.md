@@ -2,6 +2,16 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-08: **Comments on a water body (`lake_comment`, envfish-droid P4-02).** The portal had comments only under a
+  catch log (`catch_memo_comment`); this is the same thread on `dbo.lake`. New table `dbo.lake_comment` (v7 id, text
+  1-2000, soft-delete flag, FK to `lake` with cascade), read by `fn_lake_comment_list_json(@lake, @viewer, @limit)`
+  (newest first, deleted left out, author name hidden when it is an e-mail, lower-case ids, NULL for an unknown water
+  body) and written by `sp_lake_comment_add` (1 / -1 fifty a UTC day / -2 bad text / -3 no water body) and
+  `sp_lake_comment_delete` (author or admin, soft; 1 / 0 not found / -1 not yours). `sp_MergeLakes` moves the comments
+  to the survivor. Caller: docapi 1.57.0 `RiverCommentController`. Tests: `unit_test@LakeComment.sql` (8; failed
+  first, objects missing); full autorun: the 8 pass, the other failures (CatchMemo 44, env.* map/station/oxygen) fail
+  the same on origin/main. Applied 2026-12-08 on local envionx and CTRL envionx (re-run clean); production pending.
+
 ## 2026-12-08 — staged native portal footer counter
 
 Added read-only fn_portal_footer_counter for FishFind.PortalServices.SqlPortalFooterCounter.ReadAsync, preserving original raw text and empty missing/null behavior. Five failing-first/local rollback tests pass. User authorized versioned source/local testing only; no production changes. See mssql/PORTAL_FOOTER_CONTRACT.md.

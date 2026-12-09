@@ -4943,6 +4943,42 @@ END
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
 -----------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_comment_list_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_lake_comment_list_json
+GO
+-- fn_lake_comment_list_json : the comments on water body @lake, newest first, at most @limit (1-100, else 50):
+-- {"guid", "lakeName", "total", "comments":[{commentId, author, mine, created, text}]}. Deleted comments are left out
+-- (and not counted in total). author is the account's userName, or null when that is an e-mail address (early Google
+-- sign-ins stored the e-mail there) or the account is gone; mine = written by @viewer (NULL for nobody); created is
+-- UTC ISO-8601 with Z; ids are lower-case. NULL when @lake is not a water body.
+-- Called by: docapi RiverCommentController GET /api/v1/river/comments/{guid} (envfish-droid water-body "Comments").
+CREATE OR ALTER FUNCTION dbo.fn_lake_comment_list_json (@lake UNIQUEIDENTIFIER, @viewer UNIQUEIDENTIFIER, @limit INT)
+RETURNS NVARCHAR(MAX)
+AS
+BEGIN
+    DECLARE @n INT = CASE WHEN @limit IS NULL OR @limit < 1 OR @limit > 100 THEN 50 ELSE @limit END;
+    RETURN (
+        SELECT LOWER(CONVERT(char(36), l.lake_id)) AS guid, l.lake_name AS lakeName,
+               (SELECT COUNT(*) FROM dbo.lake_comment c
+                 WHERE c.lake_comment_lakeid = l.lake_id AND c.lake_comment_deleted = 0) AS total,
+               JSON_QUERY(COALESCE((
+                   SELECT TOP (@n) LOWER(CONVERT(char(36), c.lake_comment_id)) AS commentId,
+                          CASE WHEN u.userName LIKE '%@%' THEN NULL ELSE NULLIF(LTRIM(RTRIM(u.userName)), '') END AS author,
+                          CAST(CASE WHEN c.lake_comment_userid = @viewer THEN 1 ELSE 0 END AS bit) AS mine,
+                          CONVERT(varchar(19), c.lake_comment_created, 126) + 'Z' AS created,
+                          c.lake_comment_text AS [text]
+                     FROM dbo.lake_comment c
+                     LEFT JOIN dbo.Users u ON u.id = c.lake_comment_userid
+                    WHERE c.lake_comment_lakeid = l.lake_id AND c.lake_comment_deleted = 0
+                    ORDER BY c.lake_comment_created DESC, c.lake_comment_id DESC
+                      FOR JSON PATH, INCLUDE_NULL_VALUES), N'[]')) AS comments
+          FROM dbo.lake l
+         WHERE l.lake_id = @lake
+           FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES);
+END
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_catch_memo_get' AND xtype = 'IF')
     DROP function dbo.fn_catch_memo_get
 GO
