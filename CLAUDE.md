@@ -671,19 +671,35 @@ A water-body merge runs `sp_merge_lakes` here (shapes, dams, waterfalls and `lak
   LOAD DATA, not for TRUNCATE); `sp_lake_shape_index_fill(NULL | lake_id)` rebuilds it.
 - **Sort buffer**: the ordered feature lists sort whole GeoJSON features; one big outline exceeds the default 256 KB
   `sort_buffer_size` (ERROR 1038). The two shape readers raise the session value to 64 MB and restore it on every exit.
-- **Modelling layers** (2026-12-14, envmap-only, tables only so far): `nhd_flowline`, `nhd_catchment`, `nhd_plusflow`,
-  `nhd_flowline_vaa` (USGS NHDPlus V2 or HR network; `comid` BIGINT holds both, `nhd_release` + `vpu_id` say where a
-  row came from so one unit reloads on its own), `wbd_huc` (WBD HUC polygons of every level; parent = 2-digit-shorter
-  prefix) and `park` (US / Canada park boundaries, unique per `park_source` + `park_source_id`). Load shapes 2-D with
-  'axis-order=long-lat'. Readers must still go through functions / procedures (none written yet). Tests: EnvmapHydro.
-  Loaders (`load/`, write `ENVMAP_WRITE_*.sql` upserts; run on ONE copy with the binlog on, `--apply docker:mysql-local`):
-  `nhdplus_load.py vpu <VPU> --download` (EPA NHDPlus V2.1: NHDSnapshot / NHDPlusCatchment / NHDPlusAttributes 7z,
-  extracted with Windows tar.exe), `nhdplus_load.py wbd <HU2> --download` (USGS WBD_<HU2>_HU2_Shape.zip, every level)
-  and `park_load.py padus --state XX` / `park_load.py cpcad [--province XX]` (PAD-US 4.1 Fee and CPCAD ArcGIS REST
-  layers as GeoJSON; PAD-US parcels merged per state + Unit_Nm + Des_Tp + Mang_Name). Helpers in `load/envmap_sql.py`.
+- **`park`** (2026-12-14, envmap-only): US / Canada park boundaries, unique per `park_source` + `park_source_id`
+  (PAD-US 4.1 Fee, CPCAD). Loader `load/park_load.py padus --state XX|ALL` / `park_load.py cpcad [--province XX]`
+  (ArcGIS REST layers as GeoJSON, pages cached under `--workdir`; a page that times out is asked again smaller, down to
+  one feature, then with coarser server simplification; `--page N` starts small). PAD-US parcels merged per state +
+  Unit_Nm + Des_Tp + Mang_Name. Writes `ENVMAP_WRITE_*.sql` upserts: run on ONE copy with the binlog on
+  (`--apply docker:mysql-local`). Readers must go through functions / procedures (none written yet). Tests: EnvmapPark.
+  The NHDPlus / WBD modelling tables created beside it the same day moved to `geomap` (below).
 - Function parameters that compare with table text carry `CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`: a parameter
   takes the database default collation, which differs on servers whose default is not 0900_ai_ci (mysql-local).
 - Tests: `envmap/UNIT_TESTS` (harness copied from envdata; `config.ini` local and gitignored).
+
+## MySQL `geomap` (`mysql/geomap/`) — modelling layers, CTRL only
+
+A **fourth** MySQL database (2026-12-14): layers only CTRL needs, too big for the droplet. It exists **only on CTRL's Docker
+mysql-local** (general tablespace `geomap`, file `geomap.ibd` in the datadir F:\mysql-local\data) and is **not replicated**:
+the envmap channels in both directions carry `REPLICATE_DO_DB=envmap`, and every write runs with
+`SET SESSION sql_log_bin = 0` (`tablespace_local.sql`, `build.cmd` and the loader scripts set it), so its rows never reach the
+binary log — the droplet's IO thread would otherwise copy them into its relay log on the small waterdb volume.
+
+- Tables (`script01_createTable.sql`): `nhd_flowline`, `nhd_catchment`, `nhd_plusflow`, `nhd_flowline_vaa` (USGS NHDPlus V2
+  or HR network; `comid` BIGINT holds both, `nhd_release` + `vpu_id` say where a row came from so one unit reloads on its
+  own) and `wbd_huc` (WBD HUC polygons of every level; parent = 2-digit-shorter prefix). Shapes 2-D, SRID 4326,
+  'axis-order=long-lat'. Readers must go through functions / procedures (none written yet).
+- Build: `tablespace_local.sql` once, then `build.cmd <host> <user> geomap`. A rebuild reloads from the source files.
+- Loader: `../envmap/load/nhdplus_load.py vpu <VPU> --download` (EPA NHDPlus V2.1 NHDSnapshot / NHDPlusCatchment /
+  NHDPlusAttributes 7z, extracted with 7-Zip: Windows tar.exe has no LZMA; `SEVENZIP`, PATH or Program Files) and
+  `nhdplus_load.py wbd <HU2> --download` (USGS `WBD_<HU2>_HU2_Shape.zip`, every level); `--db geomap` is the default.
+  03S + WBD 03 are ~830 MB at full resolution (`--simplify(-catchment) 0.0002` cuts it a lot).
+- Tests: `geomap/UNIT_TESTS` (GeomapHydro, GeomapSchema; harness copied from envmap, `config.ini` local and gitignored).
 
 ## Changelog
 

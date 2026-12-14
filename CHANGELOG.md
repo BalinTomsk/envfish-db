@@ -2,9 +2,22 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-14: **geomap: the NHDPlus / WBD modelling tables move out of envmap, CTRL only.** New MySQL database
+  `geomap` (`mysql/geomap/`: script0, script01_createTable, tablespace_local, build / generate cmd, UNIT_TESTS GeomapHydro
+  6 + GeomapSchema 1) holds `nhd_flowline`, `nhd_catchment`, `nhd_plusflow`, `nhd_flowline_vaa` and `wbd_huc` in its own
+  tablespace on CTRL's mysql-local; not replicated (envmap channels filter `REPLICATE_DO_DB=envmap`, every geomap write
+  runs with `sql_log_bin = 0`). `park` stays in envmap (EnvmapHydro -> EnvmapPark, 2 tests; EnvmapSchema TEST 1 counts
+  8 tables). `nhdplus_load.py` defaults to `--db geomap` and its scripts start with `SET SESSION sql_log_bin = 0`
+  (`SqlWriter(binlog=False)`). Live: the loaded 03S + WBD 03 rows were renamed into geomap and rebuilt into tablespace
+  geomap with the binlog off (counts unchanged: 123,847 / 55,586 / 74,018 / 56,604 / 9,534), then a replicated
+  `DROP TABLE IF EXISTS` in envmap removed the droplet's copies; replication healthy both ways. The droplet's
+  envmap.ibd does not shrink (5.2 GB); the freed space is reused by envmap. Tests: geomap 7/7, envmap 52/52.
+  `park_load.py`: a page that times out (PAD-US gateway 524 on Alaska's 10+ million-acre refuges) is asked again with
+  half as many features, down to one, then with 4x coarser server simplification up to 0.01 degree; `--page N`.
+
 - 2026-12-14: **envmap loaders for the NHDPlus / WBD / park tables** (`mysql/envmap/load/`). `nhdplus_load.py vpu
   <VPU>` reads one NHDPlus V2.1 VPU (NHDFlowline.shp, Catchment.shp, PlusFlow.dbf, PlusFlowlineVAA.dbf + elevslope.dbf;
-  `--download` finds the current 7z names in the EPA bucket listing and extracts them with Windows tar.exe) and writes
+  `--download` finds the current 7z names in the EPA bucket listing and extracts them with 7-Zip) and writes
   one upsert script per table; `nhdplus_load.py wbd <HU2>` does the same for WBD HU2..HU16 from the USGS staged
   shapefile zip. `park_load.py padus|cpcad` pages the PAD-US 4.1 Fee and CPCAD REST layers (GeoJSON, outSR 4326),
   merges PAD-US parcels into one row per park (stable source id = state + sha1 of name / designation / manager) and
