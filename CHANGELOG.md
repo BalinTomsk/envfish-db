@@ -2,6 +2,28 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-14: **envmap loaders for the NHDPlus / WBD / park tables** (`mysql/envmap/load/`). `nhdplus_load.py vpu
+  <VPU>` reads one NHDPlus V2.1 VPU (NHDFlowline.shp, Catchment.shp, PlusFlow.dbf, PlusFlowlineVAA.dbf + elevslope.dbf;
+  `--download` finds the current 7z names in the EPA bucket listing and extracts them with Windows tar.exe) and writes
+  one upsert script per table; `nhdplus_load.py wbd <HU2>` does the same for WBD HU2..HU16 from the USGS staged
+  shapefile zip. `park_load.py padus|cpcad` pages the PAD-US 4.1 Fee and CPCAD REST layers (GeoJSON, outSR 4326),
+  merges PAD-US parcels into one row per park (stable source id = state + sha1 of name / designation / manager) and
+  writes upserts into `park`. Shared helpers: `envmap_sql.py` (batched `INSERT ... AS new ON DUPLICATE KEY UPDATE`,
+  WKB with 'axis-order=long-lat', `--apply docker:<container>`). Checked in a throwaway database: synthetic NHDPlus V2 /
+  WBD files (values, NULL for -9998, text flags, reload = same rows) and real Rhode Island PAD-US (2,916 parcels ->
+  2,412 parks) and PEI CPCAD (582 zones), each loaded twice with no new rows; 2,990 of 2,994 shapes pass MySQL's
+  geographic ST_IsValid (4 PAD-US parcels whose parts nearly touch; ST_Contains / ST_Area still work on them).
+  Real NHDPlus V2 VPU 03S + WBD region 03 (downloaded 2026-12-14, F:\nhdplus), throwaway database: 123,847 flowlines,
+  55,586 catchments, 74,018 PlusFlow links, 56,604 VAA rows, 9,534 HUCs (HU2..HU12). Every VAA comid has a flowline;
+  flowlines without VAA are off-network canals / coastline; 3 links point into neighbouring VPUs. An upstream walk
+  over PlusFlow from the reach with the largest drainage area sums its 19,690 catchments to 36,730.4 km2, exactly
+  NHDPlus TotDASqKM. 78 WBD polygons (64 in the Savannah basin) fail geographic ST_IsValid but are planar-valid and
+  answer ST_Contains. Fixes from the real files: 7-Zip for extraction (Windows tar.exe has no LZMA; SEVENZIP / PATH /
+  Program Files), the download folder is created, WBD noncontrib is ACRES (noncontr_1 = km2), VAA Divergence 9 and
+  StreamOrder -9 (coastline rows) stored NULL. Size: 03S + WBD 03 = ~830 MB of tables at full resolution (WBD 390,
+  catchment 269); `--simplify(-catchment) 0.0002` halves the catchment script and cuts WBD to a fifth. Not on live
+  envmap yet.
+
 - 2026-12-14: **envmap: NHDPlus / WBD modelling tables and park boundaries.** Six new envmap-only tables in tablespace
   `envmap` (`script01_createTable.sql`): `nhd_flowline` (NHDFlowline.shp, river network, optional `lake_id` link),
   `nhd_catchment` (Catchment.shp, local drainage area per flowline), `nhd_plusflow` (PlusFlow from -> to links, 0 =

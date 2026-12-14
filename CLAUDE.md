@@ -676,6 +676,11 @@ A water-body merge runs `sp_merge_lakes` here (shapes, dams, waterfalls and `lak
   row came from so one unit reloads on its own), `wbd_huc` (WBD HUC polygons of every level; parent = 2-digit-shorter
   prefix) and `park` (US / Canada park boundaries, unique per `park_source` + `park_source_id`). Load shapes 2-D with
   'axis-order=long-lat'. Readers must still go through functions / procedures (none written yet). Tests: EnvmapHydro.
+  Loaders (`load/`, write `ENVMAP_WRITE_*.sql` upserts; run on ONE copy with the binlog on, `--apply docker:mysql-local`):
+  `nhdplus_load.py vpu <VPU> --download` (EPA NHDPlus V2.1: NHDSnapshot / NHDPlusCatchment / NHDPlusAttributes 7z,
+  extracted with Windows tar.exe), `nhdplus_load.py wbd <HU2> --download` (USGS WBD_<HU2>_HU2_Shape.zip, every level)
+  and `park_load.py padus --state XX` / `park_load.py cpcad [--province XX]` (PAD-US 4.1 Fee and CPCAD ArcGIS REST
+  layers as GeoJSON; PAD-US parcels merged per state + Unit_Nm + Des_Tp + Mang_Name). Helpers in `load/envmap_sql.py`.
 - Function parameters that compare with table text carry `CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`: a parameter
   takes the database default collation, which differs on servers whose default is not 0900_ai_ci (mysql-local).
 - Tests: `envmap/UNIT_TESTS` (harness copied from envdata; `config.ini` local and gitignored).

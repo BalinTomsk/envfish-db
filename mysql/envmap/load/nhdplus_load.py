@@ -1,0 +1,487 @@
+"""envmap/load/nhdplus_load.py: USGS NHDPlus V2 and WBD files -> MySQL scripts for envmap's modelling tables.
+
+  python -I nhdplus_load.py vpu <VPU> [--workdir F:\\nhdplus] [--download] [--layers ...] [--simplify-catchment DEG]
+                                      [--db envmap] [--apply docker:mysql-local]
+  python -I nhdplus_load.py wbd <HU2> [--workdir F:\\nhdplus] [--download] [--levels 2,4,6,8,10,12]
+                                      [--simplify DEG] [--db envmap] [--apply docker:mysql-local]
+
+vpu  one NHDPlus V2.1 vector processing unit (01, 02, 03N, 03S, 03W, 04 .. 09, 10U, 10L, 11 .. 18, 20, 21, 22AS,
+     22GU, 22MP). Reads, per VPU, from the EPA NHDPlus V2.1 distribution (dmap-data-commons-ow on S3):
+       NHDPlusV21_<DA>_<VPU>_NHDSnapshot_<nn>.7z       NHDFlowline.shp       -> nhd_flowline
+       NHDPlusV21_<DA>_<VPU>_NHDPlusCatchment_<nn>.7z  Catchment.shp         -> nhd_catchment
+       NHDPlusV21_<DA>_<VPU>_NHDPlusAttributes_<nn>.7z PlusFlow.dbf          -> nhd_plusflow
+                                                       PlusFlowlineVAA.dbf + elevslope.dbf -> nhd_flowline_vaa
+     The current file names (<nn> is the file's own revision) come from the bucket listing.
+wbd  one Watershed Boundary Dataset HU2 region (01 .. 22) from the USGS National Map staged products
+     (WBD_<HU2>_HU2_Shape.zip: WBDHU2 .. WBDHU16 shapefiles) -> wbd_huc, every level kept by --levels.
+
+--download   fetch the files into <workdir>\\<VPU> (or <workdir>\\wbd_<HU2>) and extract them there (7z with
+             7-Zip: SEVENZIP, on PATH or in Program Files; Windows tar.exe has no LZMA codec for these files). Without it the files must already be there (any folder depth).
+--layers     flowline,catchment,plusflow,vaa (default all four).
+--simplify-catchment / --simplify   simplify polygons with this tolerance in degrees (default 0 = keep as published;
+             V2 catchments follow the 30 m grid, so 0.0002 (~20 m) halves them with no visible change).
+--apply      run the written scripts on a Docker MySQL (password from MYSQL_PWD). Without it the scripts are only
+             written; test them in a throwaway database first (the `USE <db>` line is the only database name).
+
+Writes <dir>\\ENVMAP_WRITE_<table>_<unit>.sql, one per table, as upserts by the table key: a reload replaces rows, it
+never duplicates them, and a row the new files no longer have stays (NHDPlus V2 is frozen; delete by vpu_id if ever
+needed). Rows carry nhd_release 'V2' and vpu_id = the VPU. Shapes: NAD83 lon/lat with Z / M in the files, stored 2-D as
+SRID 4326 (see script01_createTable.sql). NHD codes: ftype = fcode / 100; FLOWDIR 'With Digitized' = 1, else 0;
+NHDPlus 'no value' numbers (-9998, -9999) are stored NULL.
+Run it on ONE envmap copy with the binlog ON (envmap replicates). Size: national V2 is ~2.7 M flowlines and ~2.6 M
+catchments, several GB: check the droplet volume (/mnt/volume_envmap, 10 GB) before loading many VPUs.
+"""
+import argparse
+import datetime
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # envmap_sql.py beside this file (python -I)
+
+import shapefile  # pyshp
+import shapely
+from shapely.geometry import shape as to_shape
+
+from envmap_sql import Raw, SqlWriter, apply, geom_sql
+
+NHD_BUCKET = 'https://dmap-data-commons-ow.s3.amazonaws.com/'
+WBD_URL = 'https://prd-tnm.s3.amazonaws.com/StagedProducts/Hydrography/WBD/HU2/Shape/WBD_%s_HU2_Shape.zip'
+
+# VPU -> drainage area; a drainage area with several VPUs keeps each in its own NHDPlus<VPU>/ folder.
+VPU_DA = {'01': 'NE', '02': 'MA', '03N': 'SA', '03S': 'SA', '03W': 'SA', '04': 'GL', '05': 'MS', '06': 'MS',
+          '07': 'MS', '08': 'MS', '10U': 'MS', '10L': 'MS', '11': 'MS', '09': 'SR', '12': 'TX', '13': 'RG',
+          '14': 'CO', '15': 'CO', '16': 'GB', '17': 'PN', '18': 'CA', '20': 'HI', '21': 'CI',
+          '22AS': 'PI', '22GU': 'PI', '22MP': 'PI'}
+MULTI_VPU_DA = {'SA', 'MS', 'CO', 'PI'}
+COMPONENTS = {'flowline': 'NHDSnapshot', 'catchment': 'NHDPlusCatchment', 'plusflow': 'NHDPlusAttributes',
+              'vaa': 'NHDPlusAttributes'}
+NO_VALUE = (-9998, -9999, -9998.0, -9999.0)
+
+
+# ---------------------------------------------------------------------------------------------------- files
+def s3_keys(prefix):
+    keys, token = [], None
+    while True:
+        url = NHD_BUCKET + '?list-type=2&prefix=' + prefix + ('&continuation-token=' + urllib.request.quote(token) if token else '')
+        with urllib.request.urlopen(url, timeout=120) as r:
+            root = ET.fromstring(r.read())
+        ns = {'s': root.tag.split('}')[0].strip('{')}
+        keys += [(c.find('s:Key', ns).text, int(c.find('s:Size', ns).text)) for c in root.findall('s:Contents', ns)]
+        if root.findtext('s:IsTruncated', namespaces=ns) != 'true':
+            return keys
+        token = root.findtext('s:NextContinuationToken', namespaces=ns)
+
+
+def nhd_files(vpu, components):
+    da = VPU_DA[vpu]
+    prefix = 'NHDPlusV21/Data/NHDPlus%s/' % da + ('NHDPlus%s/' % vpu if da in MULTI_VPU_DA else '')
+    found = {}
+    for key, size in s3_keys(prefix):
+        m = re.search(r'/NHDPlusV21_%s_%s_([A-Za-z]+)_(\d+)\.7z$' % (da, re.escape(vpu)), key)
+        if m and m.group(1) in components:
+            if m.group(1) not in found or key > found[m.group(1)][0]:
+                found[m.group(1)] = (key, size)
+    missing = set(components) - set(found)
+    if missing:
+        raise SystemExit('not in the EPA bucket for VPU %s: %s' % (vpu, ', '.join(sorted(missing))))
+    return found
+
+
+def fetch(url, dest):
+    if os.path.exists(dest):
+        print('  have', os.path.basename(dest))
+        return dest
+    print('  download', url, flush=True)
+    os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+    tmp = dest + '.part'
+    with urllib.request.urlopen(url, timeout=600) as r, open(tmp, 'wb') as f:
+        while True:
+            b = r.read(1 << 20)
+            if not b:
+                break
+            f.write(b)
+    os.replace(tmp, dest)
+    return dest
+
+
+def extract(archive, into):
+    done = archive + '.extracted'
+    if os.path.exists(done):
+        return
+    os.makedirs(into, exist_ok=True)
+    if archive.lower().endswith('.zip'):
+        with zipfile.ZipFile(archive) as z:
+            for n in z.namelist():                       # refuse paths that would leave the folder
+                if os.path.isabs(n) or '..' in n.replace('\\', '/').split('/'):
+                    raise SystemExit('unsafe path in %s: %s' % (archive, n))
+            z.extractall(into)
+    else:
+        seven = sevenzip()
+        if seven:
+            subprocess.run([seven, 'x', '-y', '-bso0', '-bsp0', '-o' + into, archive], check=True)
+        else:   # Windows tar.exe reads 7z, but its build has no LZMA codec, which the NHDPlus files use
+            tar = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'tar.exe')
+            if subprocess.run([tar, '-xf', archive, '-C', into]).returncode:
+                raise SystemExit('cannot extract %s: install 7-Zip or set SEVENZIP to a 7z.exe' % archive)
+    open(done, 'w').close()
+
+
+def sevenzip():
+    """7z.exe: SEVENZIP, else on PATH, else the usual install folders; None when there is none."""
+    import shutil
+    cands = [os.environ.get('SEVENZIP'), shutil.which('7z'), shutil.which('7za'),
+             r'C:\Program Files\7-Zip\7z.exe', r'C:\Program Files (x86)\7-Zip\7z.exe']
+    return next((c for c in cands if c and os.path.isfile(c)), None)
+
+
+def find(root, name):
+    hits = []
+    for d, _, files in os.walk(root):
+        hits += [os.path.join(d, f) for f in files if f.lower() == name.lower()]
+    if len(hits) != 1:
+        raise SystemExit('%s: expected one %s under %s, found %d' % ('find', name, root, len(hits)))
+    return hits[0]
+
+
+def check_lonlat(shp):
+    prj = os.path.splitext(shp)[0] + '.prj'
+    if os.path.exists(prj):
+        text = open(prj, encoding='latin-1').read()
+        if text.lstrip().upper().startswith('PROJCS'):
+            raise SystemExit('%s is projected, not lon/lat: %s' % (shp, text[:80]))
+
+
+# ---------------------------------------------------------------------------------------------------- records
+class Rec:
+    """A DBF record read by any of several field names, case-insensitive (DBF names are cut to 10 characters)."""
+    def __init__(self, fields):
+        self.index = {f.lower(): i for i, f in enumerate(fields)}
+        self.unused = set(self.index)
+
+    def get(self, values, *names, kind=None):
+        for n in names:
+            i = self.index.get(n.lower())
+            if i is not None:
+                self.unused.discard(n.lower())
+                return clean(values[i], kind)
+        return None
+
+
+def clean(v, kind):
+    if isinstance(v, bytes):
+        v = v.decode('latin-1')
+    if isinstance(v, str):
+        v = v.strip()
+        if v == '':
+            return None
+    if v is None:
+        return None
+    if kind == 'int':
+        try:
+            v = int(float(v))
+        except (TypeError, ValueError):
+            return None
+        return None if v in NO_VALUE else v
+    if kind == 'float':
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return None
+        return None if v in NO_VALUE else v
+    if kind == 'date':
+        if isinstance(v, datetime.date):
+            return v
+        try:
+            return datetime.datetime.strptime(str(v)[:10].replace('/', '-'), '%Y-%m-%d').date()
+        except ValueError:
+            try:
+                return datetime.datetime.strptime(str(v)[:8], '%Y%m%d').date()
+            except ValueError:
+                return None
+    if kind == 'str':
+        return str(v)
+    return v
+
+
+def flag(v):
+    """V2 text booleans ('True' / 'False', 'Y' / 'N') and numbers -> 1 / 0 / None."""
+    if v is None:
+        return None
+    s = str(v).strip().lower()
+    if s in ('true', 't', 'y', 'yes', '1'):
+        return 1
+    if s in ('false', 'f', 'n', 'no', '0'):
+        return 0
+    return None
+
+
+def reader(path):
+    if path.lower().endswith('.dbf'):
+        return shapefile.Reader(dbf=open(path, 'rb'), encoding='latin-1', encodingErrors='replace')
+    check_lonlat(path)
+    return shapefile.Reader(path, encoding='latin-1', encodingErrors='replace')
+
+
+def shapes(r):
+    """(record values, shapely geometry or None) of every feature."""
+    for sr in r.iterShapeRecords():
+        g = None
+        if sr.shape.shapeType != shapefile.NULL and sr.shape.points:
+            g = to_shape(sr.shape.__geo_interface__)
+            if not g.is_valid:
+                g = shapely.make_valid(g)
+        yield list(sr.record), g
+
+
+def report(name, rec, rows, skipped):
+    print('  %-18s %9d rows%s' % (name, rows, ('  (%d skipped: no geometry)' % skipped) if skipped else ''))
+    if rec.unused:
+        print('    fields not stored:', ', '.join(sorted(rec.unused)))
+
+
+# ---------------------------------------------------------------------------------------------------- layers
+def load_flowline(src, vpu, out, db):
+    r = reader(find(src, 'NHDFlowline.shp'))
+    rec = Rec([f[0] for f in r.fields[1:]])
+    cols = ['comid', 'nhd_release', 'vpu_id', 'fdate', 'resolution', 'gnis_id', 'gnis_name', 'length_km', 'reach_code',
+            'flow_dir', 'wb_area_comid', 'ftype', 'fcode', 'enabled', 'nhd_flowline_shape']
+    w = SqlWriter(out, db, 'nhd_flowline', cols, keys={'comid'})
+    skipped = 0
+    for v, g in shapes(r):
+        if g is None or g.is_empty:
+            skipped += 1
+            continue
+        fcode = rec.get(v, 'FCODE', kind='int')
+        flowdir = rec.get(v, 'FLOWDIR', kind='str')
+        rec.get(v, 'FTYPE', 'SHAPE_LENG', 'GNIS_NBR')                   # ftype from fcode; length in km kept
+        wb = rec.get(v, 'WBAREACOMI', 'WBAREACOMID', kind='int')
+        w.add({'comid': rec.get(v, 'COMID', kind='int'), 'nhd_release': 'V2', 'vpu_id': vpu,
+               'fdate': rec.get(v, 'FDATE', kind='date'), 'resolution': rec.get(v, 'RESOLUTION', kind='str'),
+               'gnis_id': rec.get(v, 'GNIS_ID', kind='str'), 'gnis_name': rec.get(v, 'GNIS_NAME', kind='str'),
+               'length_km': rec.get(v, 'LENGTHKM', kind='float'), 'reach_code': rec.get(v, 'REACHCODE', kind='str'),
+               'flow_dir': None if flowdir is None else (1 if flowdir.lower().startswith('with') else 0),
+               'wb_area_comid': wb or None, 'ftype': fcode // 100 if fcode else None, 'fcode': fcode,
+               'enabled': flag(rec.get(v, 'ENABLED')), 'nhd_flowline_shape': Raw(geom_sql(g))})
+    report('nhd_flowline', rec, w.close(), skipped)
+
+
+def load_catchment(src, vpu, out, db, simplify):
+    r = reader(find(src, 'Catchment.shp'))
+    rec = Rec([f[0] for f in r.fields[1:]])
+    cols = ['feature_id', 'nhd_release', 'vpu_id', 'grid_code', 'source_fc', 'area_sq_km', 'nhd_catchment_shape']
+    w = SqlWriter(out, db, 'nhd_catchment', cols, keys={'feature_id'})
+    skipped = 0
+    for v, g in shapes(r):
+        if g is None or g.is_empty:
+            skipped += 1
+            continue
+        if simplify:
+            g = shapely.simplify(g, simplify, preserve_topology=True)
+        w.add({'feature_id': rec.get(v, 'FEATUREID', kind='int'), 'nhd_release': 'V2', 'vpu_id': vpu,
+               'grid_code': rec.get(v, 'GRIDCODE', kind='int'), 'source_fc': rec.get(v, 'SOURCEFC', kind='str'),
+               'area_sq_km': rec.get(v, 'AREASQKM', kind='float'), 'nhd_catchment_shape': Raw(geom_sql(g))})
+    report('nhd_catchment', rec, w.close(), skipped)
+
+
+def load_plusflow(src, vpu, out, db):
+    r = reader(find(src, 'PlusFlow.dbf'))
+    rec = Rec([f[0] for f in r.fields[1:]])
+    cols = ['from_comid', 'to_comid', 'nhd_release', 'vpu_id', 'from_hydro_seq', 'from_level_path_id', 'to_hydro_seq',
+            'to_level_path_id', 'node_number', 'delta_level', 'direction', 'gap_dist_km', 'has_geo', 'tot_da_sq_km',
+            'div_da_sq_km']
+    w = SqlWriter(out, db, 'nhd_plusflow', cols, keys={'from_comid', 'to_comid'})
+    bad = 0
+    for v in r.iterRecords():
+        v = list(v)
+        f, t = rec.get(v, 'FROMCOMID', kind='int') or 0, rec.get(v, 'TOCOMID', kind='int') or 0
+        if f == 0 and t == 0:
+            bad += 1
+            continue
+        w.add({'from_comid': f, 'to_comid': t, 'nhd_release': 'V2', 'vpu_id': vpu,
+               'from_hydro_seq': rec.get(v, 'FROMHYDSEQ', kind='float'),
+               'from_level_path_id': rec.get(v, 'FROMLVLPAT', kind='float'),
+               'to_hydro_seq': rec.get(v, 'TOHYDSEQ', kind='float'),
+               'to_level_path_id': rec.get(v, 'TOLVLPAT', kind='float'),
+               'node_number': rec.get(v, 'NODENUMBER', kind='int'), 'delta_level': rec.get(v, 'DELTALEVEL', kind='int'),
+               'direction': rec.get(v, 'DIRECTION', kind='int'), 'gap_dist_km': rec.get(v, 'GAPDISTKM', kind='float'),
+               'has_geo': {'Y': 1, 'N': 0}.get(str(rec.get(v, 'HASGEO') or '').upper()[:1]),
+               'tot_da_sq_km': rec.get(v, 'TOTDASQKM', kind='float'),
+               'div_da_sq_km': rec.get(v, 'DIVDASQKM', kind='float')})
+    report('nhd_plusflow', rec, w.close(), bad)
+
+
+VAA = [  # column, kind, DBF names (V2.1 cuts names to 10 characters; full names are tried first)
+    ('stream_level', 'int', 'StreamLevel', 'StreamLeve'), ('stream_order', 'int', 'StreamOrder', 'StreamOrde'),
+    ('stream_calc', 'int', 'StreamCalc'), ('from_node', 'int', 'FromNode'), ('to_node', 'int', 'ToNode'),
+    ('hydro_seq', 'float', 'HydroSeq'), ('level_path_id', 'float', 'LevelPathID', 'LevelPathI'),
+    ('path_length_km', 'float', 'PathLength'), ('terminal_path_id', 'float', 'TerminalPathID', 'TerminalPa'),
+    ('arbolate_sum_km', 'float', 'ArbolateSum', 'ArbolateSu'), ('divergence', 'int', 'Divergence'),
+    ('start_flag', 'int', 'StartFlag'), ('terminal_flag', 'int', 'TerminalFlag', 'TerminalFl'),
+    ('dn_level', 'int', 'DnLevel'), ('thinner_code', 'int', 'ThinnerCode', 'ThinnerCod'),
+    ('up_level_path_id', 'float', 'UpLevelPathID', 'UpLevelPat'), ('up_hydro_seq', 'float', 'UpHydroSeq'),
+    ('dn_level_path_id', 'float', 'DnLevelPathID', 'DnLevelPat'),
+    ('dn_minor_hydro_seq', 'float', 'DnMinorHydSeq', 'DnMinorHyd'), ('dn_drain_count', 'int', 'DnDrainCount', 'DnDrainCou'),
+    ('dn_hydro_seq', 'float', 'DnHydroSeq'), ('from_meas', 'float', 'FromMeas'), ('to_meas', 'float', 'ToMeas'),
+    ('reach_code', 'str', 'ReachCode'), ('length_km', 'float', 'LengthKM'), ('fcode', 'int', 'FCode'),
+    ('rtn_div', 'int', 'RtnDiv'), ('out_div', 'int', 'OutDiv'), ('div_effect', 'int', 'DivEffect'),
+    ('vpu_in', 'int', 'VPUIn'), ('vpu_out', 'int', 'VPUOut'), ('area_sq_km', 'float', 'AreaSqKM'),
+    ('tot_da_sq_km', 'float', 'TotDASqKM'), ('div_da_sq_km', 'float', 'DivDASqKM'), ('tidal', 'int', 'Tidal'),
+    ('tot_ma', 'float', 'TOTMA'), ('wb_area_type', 'str', 'WBAreaType'), ('path_time_ma', 'float', 'PathTimeMA'),
+    ('hw_node_sq_km', 'float', 'HWNodeSqKM'),
+]
+ELEV = [('max_elev_raw_cm', 'float', 'MaxElevRaw'), ('min_elev_raw_cm', 'float', 'MinElevRaw'),
+        ('max_elev_smo_cm', 'float', 'MaxElevSmo'), ('min_elev_smo_cm', 'float', 'MinElevSmo'),
+        ('slope', 'float', 'Slope'), ('slope_len_km', 'float', 'SlopeLenKM'), ('elev_fixed', 'int', 'ElevFixed'),
+        ('hw_type', 'int', 'HWType')]
+
+
+def load_vaa(src, vpu, out, db):
+    # elevslope.dbf carries the elevation / slope fields; a VAA file that has them too wins
+    elev = {}
+    try:
+        er = reader(find(src, 'elevslope.dbf'))
+        erec = Rec([f[0] for f in er.fields[1:]])
+        for v in er.iterRecords():
+            v = list(v)
+            elev[erec.get(v, 'COMID', kind='int')] = {c: erec.get(v, *n, kind=k) for c, k, *n in ELEV}
+    except SystemExit as e:
+        print('  ', e, '- elevation / slope left NULL')
+    r = reader(find(src, 'PlusFlowlineVAA.dbf'))
+    rec = Rec([f[0] for f in r.fields[1:]])
+    cols = ['comid', 'nhd_release', 'vpu_id'] + [c for c, *_ in VAA] + [c for c, *_ in ELEV]
+    w = SqlWriter(out, db, 'nhd_flowline_vaa', cols, keys={'comid'})
+    for v in r.iterRecords():
+        v = list(v)
+        comid = rec.get(v, 'ComID', kind='int')
+        rec.get(v, 'Fdate', 'StatusFlag', 'Resolution')                 # in nhd_flowline / not modelled
+        row = {'comid': comid, 'nhd_release': 'V2', 'vpu_id': vpu}
+        row.update({c: rec.get(v, *n, kind=k) for c, k, *n in VAA})
+        # coastline and other non-network rows carry Divergence 9 and StreamOrder / StreamCalc -9: no value
+        if row['divergence'] not in (None, 0, 1, 2):
+            row['divergence'] = None
+        for c in ('stream_order', 'stream_calc', 'stream_level', 'dn_level'):
+            if row[c] is not None and row[c] < 0:
+                row[c] = None
+        e = elev.get(comid, {})
+        row.update({c: (rec.get(v, *n, kind=k) if rec.index.get(n[0].lower()) is not None else e.get(c))
+                    for c, k, *n in ELEV})
+        w.add(row)
+    report('nhd_flowline_vaa', rec, w.close(), 0)
+
+
+def non_contrib_km2(rec, v):
+    """WBD non-contributing area in km2. The shapefile cuts both field names to 10 characters: noncontrib is the
+    ACRES field (noncontributingareaacres), noncontr_1 the km2 one; a file with acres only is converted."""
+    km2 = rec.get(v, 'noncontr_1', 'noncontributingareasqkm', kind='float')
+    if km2 is not None or rec.index.get('noncontr_1') is not None:
+        rec.get(v, 'noncontrib')
+        return km2
+    acres = rec.get(v, 'noncontrib', 'noncontributingareaacres', kind='float')
+    return None if acres is None else round(acres * 0.00404685642, 6)
+
+
+def load_wbd(src, hu2, out, db, levels, simplify):
+    cols = ['huc', 'wbd_huc_name', 'states', 'area_sq_km', 'non_contrib_area_sq_km', 'to_huc', 'hu_type', 'hu_mod',
+            'load_date', 'wbd_huc_source', 'wbd_huc_shape']
+    w = SqlWriter(out, db, 'wbd_huc', cols, keys={'huc'})
+    source = 'USGS WBD ' + os.path.basename(WBD_URL % hu2)
+    for level in levels:
+        try:
+            path = find(src, 'WBDHU%d.shp' % level)
+        except SystemExit:
+            print('  WBDHU%d: not in this region' % level)
+            continue
+        r = reader(path)
+        rec = Rec([f[0] for f in r.fields[1:]])
+        before, skipped = w.rows, 0
+        for v, g in shapes(r):
+            huc = rec.get(v, 'huc%d' % level, kind='str')
+            if g is None or g.is_empty or not huc or len(huc) != level:
+                skipped += 1
+                continue
+            if simplify:
+                g = shapely.simplify(g, simplify, preserve_topology=True)
+            for n in ('tnmid', 'metasource', 'sourcedata', 'sourceorig', 'sourcefeat', 'globalid', 'shape_Leng',
+                      'shape_Area', 'areaacres', 'referenceg', 'objectid'):
+                rec.get(v, n)                                          # known, not stored
+            w.add({'huc': huc, 'wbd_huc_name': rec.get(v, 'name', kind='str'),
+                   'states': rec.get(v, 'states', kind='str'), 'area_sq_km': rec.get(v, 'areasqkm', kind='float'),
+                   'non_contrib_area_sq_km': non_contrib_km2(rec, v),
+                   'to_huc': rec.get(v, 'tohuc', kind='str'), 'hu_type': (rec.get(v, 'hutype', kind='str') or '')[:1] or None,
+                   'hu_mod': rec.get(v, 'humod', kind='str'), 'load_date': rec.get(v, 'loaddate', kind='date'),
+                   'wbd_huc_source': source, 'wbd_huc_shape': Raw(geom_sql(g))})
+        report('wbd_huc HU%d' % level, rec, w.rows - before, skipped)
+    w.close()
+
+
+# ---------------------------------------------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('kind', choices=('vpu', 'wbd'))
+    ap.add_argument('unit', help='VPU (03S) or HU2 region (03)')
+    ap.add_argument('--workdir', default=r'F:\nhdplus')
+    ap.add_argument('--download', action='store_true')
+    ap.add_argument('--layers', default='flowline,catchment,plusflow,vaa')
+    ap.add_argument('--levels', default='2,4,6,8,10,12')
+    ap.add_argument('--simplify-catchment', type=float, default=0.0)
+    ap.add_argument('--simplify', type=float, default=0.0)
+    ap.add_argument('--db', default='envmap')
+    ap.add_argument('--apply', metavar='docker:<container>')
+    a = ap.parse_args()
+
+    written = []
+    if a.kind == 'vpu':
+        vpu = a.unit.upper()
+        if vpu not in VPU_DA:
+            raise SystemExit('unknown VPU %s; one of %s' % (vpu, ' '.join(VPU_DA)))
+        layers = [l.strip() for l in a.layers.split(',') if l.strip()]
+        if set(layers) - set(COMPONENTS):
+            raise SystemExit('--layers: one of ' + ','.join(COMPONENTS))
+        d = os.path.join(a.workdir, vpu)
+        src = os.path.join(d, 'files')
+        if a.download:
+            for comp, (key, size) in sorted(nhd_files(vpu, {COMPONENTS[l] for l in layers}).items()):
+                print('%s: %s (%.0f MB)' % (comp, key.rsplit('/', 1)[1], size / 1048576))
+                arc = fetch(NHD_BUCKET + key, os.path.join(d, key.rsplit('/', 1)[1]))
+                extract(arc, src)
+        print('VPU %s from %s' % (vpu, src))
+        for l in layers:
+            out = os.path.join(d, 'ENVMAP_WRITE_nhd_%s_%s.sql' % (l, vpu))
+            if l == 'flowline':
+                load_flowline(src, vpu, out, a.db)
+            elif l == 'catchment':
+                load_catchment(src, vpu, out, a.db, a.simplify_catchment)
+            elif l == 'plusflow':
+                load_plusflow(src, vpu, out, a.db)
+            else:
+                load_vaa(src, vpu, out, a.db)
+            written.append(out)
+    else:
+        hu2 = a.unit.zfill(2)
+        if not re.fullmatch(r'\d{2}', hu2):
+            raise SystemExit('HU2 is two digits (01 .. 22)')
+        d = os.path.join(a.workdir, 'wbd_' + hu2)
+        src = os.path.join(d, 'files')
+        if a.download:
+            arc = fetch(WBD_URL % hu2, os.path.join(d, os.path.basename(WBD_URL % hu2)))
+            extract(arc, src)
+        levels = [int(x) for x in a.levels.split(',')]
+        if any(l not in (2, 4, 6, 8, 10, 12, 14, 16) for l in levels):
+            raise SystemExit('--levels: even numbers 2 .. 16')
+        out = os.path.join(d, 'ENVMAP_WRITE_wbd_huc_%s.sql' % hu2)
+        print('WBD HU2 %s from %s' % (hu2, src))
+        load_wbd(src, hu2, out, a.db, levels, a.simplify)
+        written.append(out)
+
+    print('written:\n  ' + '\n  '.join(written))
+    if a.apply:
+        apply(written, a.apply)
+
+
+if __name__ == '__main__':
+    main()
