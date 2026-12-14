@@ -2,6 +2,17 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-14: **envmap: NHDPlus / WBD modelling tables and park boundaries.** Six new envmap-only tables in tablespace
+  `envmap` (`script01_createTable.sql`): `nhd_flowline` (NHDFlowline.shp, river network, optional `lake_id` link),
+  `nhd_catchment` (Catchment.shp, local drainage area per flowline), `nhd_plusflow` (PlusFlow from -> to links, 0 =
+  headwater / terminal, indexed both ways), `nhd_flowline_vaa` (PlusFlowlineVAA + elevslope: hydro_seq navigation,
+  stream order, drainage areas, slope), `wbd_huc` (WBD HUC2..HUC16 polygons, level generated from the code length) and
+  `park` (US PAD-US / NPS and Canada CPCAD / Parks Canada boundaries, unique per source id, IUCN / level checks).
+  `comid` is BIGINT so NHDPlus V2 COMIDs and NHDPlus HR NHDPlusIDs both fit (`nhd_release` 'V2' / 'HR', `vpu_id` per
+  loaded unit). Shapes 2-D, SRID 4326, long-lat on load. Tables only: no loader, read function or write procedure yet.
+  Tests: EnvmapSchema 1 counts 13 tables; new `unit_test@EnvmapHydro.sql` (8); all 58 envmap tests PASS in a throwaway
+  db. Applied 2026-12-14 on mysql-local envmap (`USE envmap`, binlog on), replicated and checked on the droplet.
+
 - 2026-12-08: **Comments on a water body (`lake_comment`, envfish-droid P4-02).** The portal had comments only under a
   catch log (`catch_memo_comment`); this is the same thread on `dbo.lake`. New table `dbo.lake_comment` (v7 id, text
   1-2000, soft-delete flag, FK to `lake` with cascade), read by `fn_lake_comment_list_json(@lake, @viewer, @limit)`

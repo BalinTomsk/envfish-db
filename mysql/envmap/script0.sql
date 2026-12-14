@@ -14,6 +14,11 @@
 --                    municipality)
 --                    that fishing regulations name, written only by the envmap service (admin callers) through
 --                    sp_map_zone_insert / _update / _delete (2026-12-09)
+--   nhd_flowline, nhd_catchment, nhd_plusflow, nhd_flowline_vaa - the USGS NHDPlus river network for hydrological
+--                    modelling (NHDFlowline.shp, Catchment.shp, PlusFlow, PlusFlowlineVAA), and
+--   wbd_huc        - Watershed Boundary Dataset HUC polygons, every level (2026-12-14); loaded from the USGS files
+--   park           - boundaries of parks and protected areas in the US (PAD-US / NPS) and Canada (CPCAD / Parks Canada)
+--                    (2026-12-14); loaded from the source files
 -- MSSQL envionx stays the MASTER of Lake_Shape, lake_dam and lake_waterfall: envmap is filled from it (load_from_mssql.md).
 -- lake_map is the exception since 2026-12-03: the envmap service writes it through sp_lake_map_insert/update/delete
 -- (script02_Proc.sql), so envmap is its master on the new path.

@@ -671,6 +671,11 @@ A water-body merge runs `sp_merge_lakes` here (shapes, dams, waterfalls and `lak
   LOAD DATA, not for TRUNCATE); `sp_lake_shape_index_fill(NULL | lake_id)` rebuilds it.
 - **Sort buffer**: the ordered feature lists sort whole GeoJSON features; one big outline exceeds the default 256 KB
   `sort_buffer_size` (ERROR 1038). The two shape readers raise the session value to 64 MB and restore it on every exit.
+- **Modelling layers** (2026-12-14, envmap-only, tables only so far): `nhd_flowline`, `nhd_catchment`, `nhd_plusflow`,
+  `nhd_flowline_vaa` (USGS NHDPlus V2 or HR network; `comid` BIGINT holds both, `nhd_release` + `vpu_id` say where a
+  row came from so one unit reloads on its own), `wbd_huc` (WBD HUC polygons of every level; parent = 2-digit-shorter
+  prefix) and `park` (US / Canada park boundaries, unique per `park_source` + `park_source_id`). Load shapes 2-D with
+  'axis-order=long-lat'. Readers must still go through functions / procedures (none written yet). Tests: EnvmapHydro.
 - Function parameters that compare with table text carry `CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`: a parameter
   takes the database default collation, which differs on servers whose default is not 0900_ai_ci (mysql-local).
 - Tests: `envmap/UNIT_TESTS` (harness copied from envdata; `config.ini` local and gitignored).
