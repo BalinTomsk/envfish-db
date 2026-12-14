@@ -1,9 +1,9 @@
-"""envmap/load/nhdplus_load.py: USGS NHDPlus V2 and WBD files -> MySQL scripts for envmap's modelling tables.
+"""envmap/load/nhdplus_load.py: USGS NHDPlus V2 and WBD files -> MySQL scripts for the geomap modelling tables.
 
   python -I nhdplus_load.py vpu <VPU> [--workdir F:\\nhdplus] [--download] [--layers ...] [--simplify-catchment DEG]
-                                      [--db envmap] [--apply docker:mysql-local]
+                                      [--db geomap] [--apply docker:mysql-local]
   python -I nhdplus_load.py wbd <HU2> [--workdir F:\\nhdplus] [--download] [--levels 2,4,6,8,10,12]
-                                      [--simplify DEG] [--db envmap] [--apply docker:mysql-local]
+                                      [--simplify DEG] [--db geomap] [--apply docker:mysql-local]
 
 vpu  one NHDPlus V2.1 vector processing unit (01, 02, 03N, 03S, 03W, 04 .. 09, 10U, 10L, 11 .. 18, 20, 21, 22AS,
      22GU, 22MP). Reads, per VPU, from the EPA NHDPlus V2.1 distribution (dmap-data-commons-ow on S3):
@@ -28,8 +28,9 @@ never duplicates them, and a row the new files no longer have stays (NHDPlus V2 
 needed). Rows carry nhd_release 'V2' and vpu_id = the VPU. Shapes: NAD83 lon/lat with Z / M in the files, stored 2-D as
 SRID 4326 (see script01_createTable.sql). NHD codes: ftype = fcode / 100; FLOWDIR 'With Digitized' = 1, else 0;
 NHDPlus 'no value' numbers (-9998, -9999) are stored NULL.
-Run it on ONE envmap copy with the binlog ON (envmap replicates). Size: national V2 is ~2.7 M flowlines and ~2.6 M
-catchments, several GB: check the droplet volume (/mnt/volume_envmap, 10 GB) before loading many VPUs.
+The tables live in the `geomap` database on CTRL's mysql-local only (../../geomap, not replicated): every script starts
+with SET SESSION sql_log_bin = 0. Size: 03S + WBD 03 took ~830 MB at full resolution; national V2 is ~2.7 M flowlines
+and ~2.6 M catchments, tens of GB: check F: before loading many VPUs.
 """
 import argparse
 import datetime
@@ -250,7 +251,7 @@ def load_flowline(src, vpu, out, db):
     rec = Rec([f[0] for f in r.fields[1:]])
     cols = ['comid', 'nhd_release', 'vpu_id', 'fdate', 'resolution', 'gnis_id', 'gnis_name', 'length_km', 'reach_code',
             'flow_dir', 'wb_area_comid', 'ftype', 'fcode', 'enabled', 'nhd_flowline_shape']
-    w = SqlWriter(out, db, 'nhd_flowline', cols, keys={'comid'})
+    w = SqlWriter(out, db, 'nhd_flowline', cols, keys={'comid'}, binlog=False)
     skipped = 0
     for v, g in shapes(r):
         if g is None or g.is_empty:
@@ -274,7 +275,7 @@ def load_catchment(src, vpu, out, db, simplify):
     r = reader(find(src, 'Catchment.shp'))
     rec = Rec([f[0] for f in r.fields[1:]])
     cols = ['feature_id', 'nhd_release', 'vpu_id', 'grid_code', 'source_fc', 'area_sq_km', 'nhd_catchment_shape']
-    w = SqlWriter(out, db, 'nhd_catchment', cols, keys={'feature_id'})
+    w = SqlWriter(out, db, 'nhd_catchment', cols, keys={'feature_id'}, binlog=False)
     skipped = 0
     for v, g in shapes(r):
         if g is None or g.is_empty:
@@ -294,7 +295,7 @@ def load_plusflow(src, vpu, out, db):
     cols = ['from_comid', 'to_comid', 'nhd_release', 'vpu_id', 'from_hydro_seq', 'from_level_path_id', 'to_hydro_seq',
             'to_level_path_id', 'node_number', 'delta_level', 'direction', 'gap_dist_km', 'has_geo', 'tot_da_sq_km',
             'div_da_sq_km']
-    w = SqlWriter(out, db, 'nhd_plusflow', cols, keys={'from_comid', 'to_comid'})
+    w = SqlWriter(out, db, 'nhd_plusflow', cols, keys={'from_comid', 'to_comid'}, binlog=False)
     bad = 0
     for v in r.iterRecords():
         v = list(v)
@@ -354,7 +355,7 @@ def load_vaa(src, vpu, out, db):
     r = reader(find(src, 'PlusFlowlineVAA.dbf'))
     rec = Rec([f[0] for f in r.fields[1:]])
     cols = ['comid', 'nhd_release', 'vpu_id'] + [c for c, *_ in VAA] + [c for c, *_ in ELEV]
-    w = SqlWriter(out, db, 'nhd_flowline_vaa', cols, keys={'comid'})
+    w = SqlWriter(out, db, 'nhd_flowline_vaa', cols, keys={'comid'}, binlog=False)
     for v in r.iterRecords():
         v = list(v)
         comid = rec.get(v, 'ComID', kind='int')
@@ -388,7 +389,7 @@ def non_contrib_km2(rec, v):
 def load_wbd(src, hu2, out, db, levels, simplify):
     cols = ['huc', 'wbd_huc_name', 'states', 'area_sq_km', 'non_contrib_area_sq_km', 'to_huc', 'hu_type', 'hu_mod',
             'load_date', 'wbd_huc_source', 'wbd_huc_shape']
-    w = SqlWriter(out, db, 'wbd_huc', cols, keys={'huc'})
+    w = SqlWriter(out, db, 'wbd_huc', cols, keys={'huc'}, binlog=False)
     source = 'USGS WBD ' + os.path.basename(WBD_URL % hu2)
     for level in levels:
         try:
@@ -430,7 +431,7 @@ def main():
     ap.add_argument('--levels', default='2,4,6,8,10,12')
     ap.add_argument('--simplify-catchment', type=float, default=0.0)
     ap.add_argument('--simplify', type=float, default=0.0)
-    ap.add_argument('--db', default='envmap')
+    ap.add_argument('--db', default='geomap')
     ap.add_argument('--apply', metavar='docker:<container>')
     a = ap.parse_args()
 

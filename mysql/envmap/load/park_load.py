@@ -5,7 +5,8 @@
   python -I park_load.py cpcad [--province ON ...] [--marine] [--workdir F:\\parks] [--simplify DEG] [--db envmap]
                                [--apply docker:mysql-local]
 
-Sources (public ArcGIS REST layers, read as GeoJSON in WGS 84 with outSR=4326, paged; every page is kept in
+Sources (public ArcGIS REST layers, read as Esri JSON in the layer's own spatial reference and reprojected to WGS 84
+lon/lat here with pyproj, paged; every page is kept in
 <workdir>\\<source>\\pages so a rerun reads the disk; delete the folder to fetch again):
   padus  USGS PAD-US 4.1, layer PADUS4_1Fee (public and conservation land by owner parcel)
          https://edits.nationalmap.gov/arcgis/rest/services/PAD-US/PAD_US_4_1/MapServer/0
@@ -42,6 +43,8 @@ from collections import OrderedDict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # envmap_sql.py beside this file (python -I)
 
+import numpy
+import pyproj
 import shapely
 
 from envmap_sql import Raw, SqlWriter, apply, geom_sql
@@ -50,6 +53,7 @@ PADUS = 'https://edits.nationalmap.gov/arcgis/rest/services/PAD-US/PAD_US_4_1/Ma
 CPCAD = 'https://maps-cartes.ec.gc.ca/arcgis/rest/services/CWS_SCF/CPCAD/MapServer/0'
 UA = 'envmap-loader/1.0 (FishFind envfish-db)'   # the PAD-US server refuses urllib's default User-Agent
 PAGE = 200                       # features per request: polygons are big, smaller pages time out less
+START = PAGE                     # page size each feature list starts with (--page)
 
 US_STATES = ('AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC '
              'ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY AS GU MP PR VI').split()
@@ -63,7 +67,12 @@ COLS = ['park_country', 'park_state', 'park_states', 'park_name', 'park_type', '
         'park_iucn', 'park_year', 'park_area_sq_km', 'park_url', 'park_source', 'park_source_id', 'park_shape']
 
 
-def get_json(url, params, tries=4):
+class FetchError(Exception):
+    pass
+
+
+def get_json(url, params, tries=4, fatal=True):
+    """The JSON answer of one GET; after `tries` failures exit, or raise FetchError when not `fatal`."""
     q = url + '?' + urllib.parse.urlencode(params)
     for i in range(tries):
         try:
@@ -74,6 +83,8 @@ def get_json(url, params, tries=4):
             return d
         except Exception as e:  # network or service error: wait and retry
             if i == tries - 1:
+                if not fatal:
+                    raise FetchError(str(e))
                 raise SystemExit('request failed: %s\n  %s' % (e, q[:300]))
             time.sleep(5 * (i + 1))
 
@@ -88,31 +99,93 @@ def domains(url):
     return out
 
 
-def features(url, where, simplify, pages_dir, tag):
-    """Every feature of `where`, as (properties, shapely geometry), paging in OBJECTID order."""
+_TR = {}
+
+
+def layer_crs(url):
+    """(transformer to WGS 84 lon/lat or None, metres per unit flag) of the layer's own spatial reference."""
+    if url not in _TR:
+        sr = get_json(url, {'f': 'json'}).get('extent', {}).get('spatialReference', {})
+        wkid = sr.get('latestWkid') or sr.get('wkid') or 4326
+        crs = pyproj.CRS.from_user_input(wkid if wkid != 102100 else 3857)
+        tr = None if crs.to_epsg() == 4326 else pyproj.Transformer.from_crs(crs, 4326, always_xy=True)
+        _TR[url] = (tr, not crs.is_geographic)
+    return _TR[url]
+
+
+def esri_polygon(g, tr):
+    """An Esri JSON polygon (rings; outer rings clockwise, holes counter-clockwise) as a shapely geometry in lon/lat."""
+    rings = [shapely.LinearRing(r) for r in (g or {}).get('rings', []) if len(r) >= 4]
+    if not rings:
+        return None
+    shells = [r for r in rings if not r.is_ccw] or rings
+    holes = [r for r in rings if r.is_ccw and len(shells) < len(rings)]
+    parts = [[shapely.Polygon(r), []] for r in shells]
+    for h in holes:   # a hole belongs to the shell that contains its first point (smallest such shell)
+        p = shapely.Point(h.coords[0])
+        own = [x for x in parts if x[0].contains(p)]
+        if own:
+            min(own, key=lambda x: x[0].area)[1].append(h)
+    geom = shapely.MultiPolygon([shapely.Polygon(x[0].exterior, x[1]) for x in parts])
+    if len(geom.geoms) == 1:
+        geom = geom.geoms[0]
+    if tr is not None:
+        geom = shapely.transform(geom, lambda xy: numpy.column_stack(tr.transform(xy[:, 0], xy[:, 1])))
+    return geom
+
+
+def features(url, where, simplify, pages_dir, tag, start=None):
+    """Every feature of `where`, as (properties, shapely geometry in lon/lat), paging in OBJECTID order.
+
+    Pages are asked as Esri JSON in the layer's OWN spatial reference and reprojected here (pyproj): the PAD-US server
+    needs 3.7 s for Yukon Flats NWR (9 million acres, 366,000 points) in Web Mercator, and times out (gateway 524 after
+    100 s) when asked to reproject it to WGS 84 itself. A page that still fails is asked again with half as many
+    features, down to one; after 5 good pages in a row the size doubles back to PAGE. One feature that still fails is
+    asked with 4x coarser server simplification each time, up to 0.01 degree; that value is used for it only.
+    Pages are cached by offset (<tag>_<offset>.json; older <tag>_<offset>.geojson pages, already lon/lat, are read too).
+    """
     os.makedirs(pages_dir, exist_ok=True)
+    tr, metric = layer_crs(url)
     n = get_json(url + '/query', {'where': where, 'returnCountOnly': 'true', 'f': 'json'})['count']
     print('  %s: %d features' % (tag, n), flush=True)
-    offset = 0
+    offset, size, good, coarse = 0, start or START, 0, simplify
     while offset < n:
-        cache = os.path.join(pages_dir, '%s_%06d.geojson' % (tag, offset))
-        if os.path.exists(cache):
-            with open(cache, encoding='utf-8') as f:
-                d = json.load(f)
+        old = os.path.join(pages_dir, '%s_%06d.geojson' % (tag, offset))
+        cache = os.path.join(pages_dir, '%s_%06d.json' % (tag, offset))
+        if os.path.exists(old):
+            with open(old, encoding='utf-8') as f:
+                feats = [(ft.get('properties') or {}, shapely.from_geojson(json.dumps(ft['geometry']))
+                          if ft.get('geometry') else None) for ft in json.load(f).get('features', [])]
         else:
-            params = {'where': where, 'outFields': '*', 'outSR': 4326, 'f': 'geojson', 'orderByFields': 'OBJECTID',
-                      'resultOffset': offset, 'resultRecordCount': PAGE, 'returnGeometry': 'true'}
-            if simplify:
-                params['maxAllowableOffset'] = simplify
-            d = get_json(url + '/query', params)
-            with open(cache, 'w', encoding='utf-8') as f:
-                json.dump(d, f)
-        feats = d.get('features', [])
+            if os.path.exists(cache):
+                with open(cache, encoding='utf-8') as f:
+                    d = json.load(f)
+            else:
+                params = {'where': where, 'outFields': '*', 'f': 'json', 'orderByFields': 'OBJECTID',
+                          'resultOffset': offset, 'resultRecordCount': size, 'returnGeometry': 'true'}
+                if coarse:
+                    params['maxAllowableOffset'] = coarse * 111320 if metric else coarse
+                try:
+                    d = get_json(url + '/query', params, tries=1 if size > 1 else 2,
+                                 fatal=size == 1 and (coarse or 0) >= 0.01)
+                except FetchError as e:
+                    if size > 1:
+                        size, good = max(1, size // 2), 0
+                        print('    %s offset %d: %s; page size now %d' % (tag, offset, e, size), flush=True)
+                    else:
+                        coarse = min(0.01, (coarse or 0.0001) * 4)
+                        print('    %s offset %d: %s; simplify now %g' % (tag, offset, e, coarse), flush=True)
+                    continue
+                coarse = simplify
+                good += 1
+                if good >= 5:
+                    size, good = min(PAGE, size * 2), 0
+                with open(cache, 'w', encoding='utf-8') as f:
+                    json.dump(d, f)
+            feats = [(ft.get('attributes') or {}, esri_polygon(ft.get('geometry'), tr)) for ft in d.get('features', [])]
         if not feats:
             break
-        for ft in feats:
-            g = ft.get('geometry')
-            yield ft.get('properties') or {}, (shapely.from_geojson(json.dumps(g)) if g else None)
+        yield from feats
         offset += len(feats)
 
 
@@ -228,16 +301,19 @@ def load_cpcad(provinces, marine, simplify, pages_dir, w):
 
 
 def main():
+    global START
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('source', choices=('padus', 'cpcad'))
     ap.add_argument('--state', action='append', default=[], help='padus: state code, repeatable; ALL = every state')
     ap.add_argument('--province', action='append', default=[], help='cpcad: province code, repeatable (default all)')
     ap.add_argument('--marine', action='store_true', help='cpcad: also marine zones')
     ap.add_argument('--simplify', type=float, default=0.0001)
+    ap.add_argument('--page', type=int, default=PAGE, help='features per request at the start (it grows back to %d)' % PAGE)
     ap.add_argument('--workdir', default=r'F:\parks')
     ap.add_argument('--db', default='envmap')
     ap.add_argument('--apply', metavar='docker:<container>')
     a = ap.parse_args()
+    START = max(1, min(PAGE, a.page))
 
     d = os.path.join(a.workdir, a.source)
     if a.source == 'padus':
