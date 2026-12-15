@@ -2,6 +2,18 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-15: **envmap `park`: the rest of PAD-US 4.1 (Easement, Designation, Proclamation, Marine).**
+  `park_load.py padus --class easement|designation|proclamation|marine|rest` reads USGS's public combined PAD-US 4.1
+  feature service on ArcGIS Online (`Protection_Mechanism_Category_PADUS`, all five classes in one layer, FeatClass
+  column): the National Map service has only Fee, and the ScienceBase geodatabase download sits behind a captcha.
+  Grouped like Fee (state + Unit_Nm + Des_Tp + Mang_Name); ids `<ST>:<E|D|P|M>:<hash>`, so Fee rows are never touched.
+  With `--state ALL` each class loads its own State_Nm values (marine also UM, and UNKF = federal waters, no
+  park_state). `get_json` now waits out ArcGIS Online's 429 quota (60 large-geometry queries a minute) on the same
+  request instead of shrinking the page and coarsening the shape. Tested on RI + DE in a throwaway database, then
+  applied on mysql-local envmap with the binlog on (458 MB script): 127,511 rows (Easement 110,131 from 341,954
+  parcels, Designation 12,241, Proclamation 3,422, Marine 1,717); the droplet copy has the same counts and area sums.
+  PAD-US Marine overlaps the NOAAMPA rows. Some easement groups fail MySQL ST_IsValid (RI 21 of 1,513), as a few Fee
+  rows do.
 ## 2026-12-15 — regulation zones scoped to their province/state; country on new rules
 
 A zone number belongs to one province/state, but zone rules matched on `zone_id` alone, so a rule for zone N of one
