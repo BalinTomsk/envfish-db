@@ -19,6 +19,10 @@ hr   one NHDPlus HR HU4 (0101 .. 2203) from the USGS National Map staged product
      integer stored as REAL, exact), nhd_release 'HR', vpu_id = the HU4. wb_area_comid: the NHDPlusID of the
      NHDWaterbody / NHDArea whose Permanent_Identifier the flowline names. HR PlusFlow has no hydro_seq / drainage-area
      columns (NULL; they are in the VAA). Work files in <workdir>\\hr_<HU4>.
+chn  one Canadian Hydrospatial Network work unit (01DM000 ...) from NRCan
+     (ftp.maps.canada.ca/pub/nrcan_rncan/vector/chn_rhc/workunit_unitetravail/chn_rhc_<unit>.zip, one GeoPackage),
+     read with sqlite3: work_unit, flowline, flowline_vaa, catchment, waterbody, hydrolocation -> chn_* (UUID ids as
+     BINARY(16)). Work files in <workdir>\\chn_<unit>.
 wbd  one Watershed Boundary Dataset HU2 region (01 .. 22) from the USGS National Map staged products
      (WBD_<HU2>_HU2_Shape.zip: WBDHU2 .. WBDHU16 shapefiles) -> wbd_huc, every level kept by --levels.
 
@@ -246,8 +250,8 @@ def shapes(r):
         yield list(sr.record), g
 
 
-def report(name, rec, rows, skipped):
-    print('  %-18s %9d rows%s' % (name, rows, ('  (%d skipped: no geometry)' % skipped) if skipped else ''))
+def report(name, rec, rows, skipped, why='no geometry'):
+    print('  %-18s %9d rows%s' % (name, rows, ('  (%d skipped: %s)' % (skipped, why)) if skipped else ''))
     if rec.unused:
         print('    fields not stored:', ', '.join(sorted(rec.unused)))
 
@@ -581,10 +585,191 @@ def load_hr(gpkg, hu4, d, db, layers, simplify):
     return written
 
 
+# ---------------------------------------------------------------------------------------------------- CHN (Canada)
+CHN_URL = 'https://ftp.maps.canada.ca/pub/nrcan_rncan/vector/chn_rhc/workunit_unitetravail/chn_rhc_%s.zip'
+UUID_RE = re.compile(r'^[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}$')
+
+
+def uuid_sql(v):
+    """A CHN UUID text -> Raw UUID_TO_BIN('...') (BINARY(16), no swap), or None."""
+    if v in (None, ''):
+        return None
+    v = str(v).strip()
+    if not UUID_RE.match(v):
+        raise SystemExit('not a UUID: %r' % v[:60])
+    return Raw("UUID_TO_BIN('%s')" % v.lower())
+
+
+def chn_flag(v):
+    """CHN booleans: 'True' / 'False' text or 0 / 1 -> 1 / 0 / None."""
+    return flag(v)
+
+
+def load_chn(gpkg, unit, d, db, simplify):
+    import sqlite3
+    con = sqlite3.connect('file:%s?mode=ro' % gpkg.replace('\\', '/'), uri=True)
+    written = []
+
+    def table(name, tbl, cols, row_of, shape_col=None, simp=False):
+        rec, rows = gpkg_table(con, name)
+        for c in ('fid', 'md_id', 'code_spec', 'feature_type_fr', 'name_source', 'last_validation_date'):
+            rec.unused.discard(c)
+        out = os.path.join(d, 'ENVMAP_WRITE_%s_%s.sql' % (tbl, unit))
+        w = SqlWriter(out, db, tbl, cols, keys={cols[0]}, binlog=False)
+        skipped = 0
+        for v, g in rows:
+            if shape_col:
+                if g is None:
+                    skipped += 1
+                    continue
+                if simp and simplify:
+                    g = shapely.simplify(g, simplify, preserve_topology=True)
+            row = row_of(rec, v)
+            if row is None:
+                skipped += 1
+                continue
+            row['last_validation_date'] = rec.get(v, 'last_validation_date', kind='date')
+            if shape_col:
+                row[shape_col] = Raw(geom_sql(g))
+            w.add(row)
+        report(tbl, rec, w.close(), skipped, 'no geometry' if shape_col else 'flowline not in this file (stale build)')
+        written.append(out)
+
+    def names(rec, v):
+        return {'name_id': rec.get(v, 'name_id', kind='str'), 'name_en': rec.get(v, 'name_en', kind='str'),
+                'name_fr': rec.get(v, 'name_fr', kind='str')}
+
+    def work_unit(rec, v):
+        for n in ('feature_id', 'ocean_fr', 'wscmdaname_fr', 'wscsdaname_fr', 'wscssdaname_fr'):
+            rec.get(v, n)                                              # known, not stored
+        return {'work_unit_code': rec.get(v, 'work_unit_code', kind='str'),
+                'to_work_unit_code': rec.get(v, 'to_work_unit_code', kind='str'), 'grade': rec.get(v, 'grade', kind='str'),
+                'area_sq_km': rec.get(v, 'area_sq_km', kind='float'), 'wsc_mda': rec.get(v, 'wscmda', kind='str'),
+                'wsc_sda': rec.get(v, 'wscsda', kind='str'), 'wsc_ssda': rec.get(v, 'wscssda', kind='str'),
+                'fda': rec.get(v, 'fda', kind='str'), 'ocean_en': rec.get(v, 'ocean_en', kind='str'),
+                'wsc_mda_name_en': rec.get(v, 'wscmdaname_en', kind='str'),
+                'wsc_sda_name_en': rec.get(v, 'wscsdaname_en', kind='str'),
+                'wsc_ssda_name_en': rec.get(v, 'wscssdaname_en', kind='str')}
+    table('work_unit', 'chn_work_unit',
+          ['work_unit_code', 'to_work_unit_code', 'grade', 'area_sq_km', 'wsc_mda', 'wsc_sda', 'wsc_ssda', 'fda',
+           'ocean_en', 'wsc_mda_name_en', 'wsc_sda_name_en', 'wsc_ssda_name_en', 'last_validation_date',
+           'chn_work_unit_shape'], work_unit, 'chn_work_unit_shape')
+
+    def flowline(rec, v):
+        fid = uuid_sql(rec.get(v, 'feature_id'))
+        if fid is None:
+            return None
+        r = {'feature_id': fid, 'work_unit_code': rec.get(v, 'work_unit_code', kind='str') or unit,
+             'catchment_id': uuid_sql(rec.get(v, 'catchment_id')), 'flowpath_id': uuid_sql(rec.get(v, 'flowpath_id')),
+             'mainstem_id': uuid_sql(rec.get(v, 'mainstem_id')), 'waterbody_id': uuid_sql(rec.get(v, 'waterbody_id')),
+             'catchment_aggregate_code': rec.get(v, 'catchment_aggregate_code', kind='str'),
+             'feature_type': rec.get(v, 'feature_type', kind='int'),
+             'feature_type_en': rec.get(v, 'feature_type_en', kind='str'),
+             'permanency': rec.get(v, 'permanency', kind='int'), 'isolated': chn_flag(rec.get(v, 'isolated')),
+             'flow_priority': rec.get(v, 'flow_priority', kind='int'),
+             'flow_direction': rec.get(v, 'flow_direction', kind='int'),
+             'from_node': uuid_sql(rec.get(v, 'from_node')), 'to_node': uuid_sql(rec.get(v, 'to_node')),
+             'length_km': rec.get(v, 'length_km', kind='float'), 'slope': rec.get(v, 'slope', kind='float'),
+             'md_id': rec.get(v, 'md_id', kind='str')}
+        r.update(names(rec, v))
+        return r
+    table('flowline', 'chn_flowline',
+          ['feature_id', 'work_unit_code', 'catchment_id', 'flowpath_id', 'mainstem_id', 'waterbody_id',
+           'catchment_aggregate_code', 'feature_type', 'feature_type_en', 'permanency', 'isolated', 'name_id', 'name_en',
+           'name_fr', 'flow_priority', 'flow_direction', 'from_node', 'to_node', 'length_km', 'slope',
+           'last_validation_date', 'md_id', 'chn_flowline_shape'], flowline, 'chn_flowline_shape')
+
+    # some files carry VAA rows of an older build whose flowlines were redrawn with new ids (01DH000, Nov 2026: 7,051
+    # rows dated 2025-12-20): a VAA row is kept only when its flowline is in the same file
+    flowline_ids = {str(r[0]).lower() for r in con.execute('SELECT feature_id FROM flowline') if r[0]}
+
+    def vaa(rec, v):
+        fid = rec.get(v, 'flowline_id', kind='str')
+        rec.get(v, 'feature_id')
+        if fid is None or fid.lower() not in flowline_ids:
+            return None
+        fl = uuid_sql(fid)
+        div = rec.get(v, 'divergence', kind='int')
+        return {'flowline_id': fl, 'to_flowline_id': uuid_sql(rec.get(v, 'to_flowline_id')),
+                'work_unit_code': rec.get(v, 'work_unit_code', kind='str') or unit,
+                'strahler_order': rec.get(v, 'strahler_order', kind='int'),
+                'stream_level': rec.get(v, 'stream_level', kind='int'),
+                'terminal_path_id': rec.get(v, 'terminal_path_id', kind='int'),
+                'hydro_seq': rec.get(v, 'hydrosequence_id', kind='int'),
+                'level_path_id': rec.get(v, 'level_path_id', kind='int'),
+                'dn_level_path_id': rec.get(v, 'downstream_level_path_id', kind='int'),
+                'dn_hydro_seq': rec.get(v, 'downstream_main_path_hydro_seq', kind='int'),
+                'dn_minor_hydro_seq': rec.get(v, 'downstream_minor_path_hydro_seq', kind='int'),
+                'start_flag': rec.get(v, 'start_flag', kind='int'), 'terminal_flag': rec.get(v, 'terminal_flag', kind='int'),
+                'divergence': div if div in (0, 1, 2) else None,
+                'return_divergence': rec.get(v, 'return_divergence', kind='int'),
+                'arbolate_sum_km': rec.get(v, 'arbolate_sum_length_km', kind='float'),
+                'arbolate_sum_area_sq_km': rec.get(v, 'arbolate_sum_area_sq_km', kind='float'),
+                'path_length_km': rec.get(v, 'path_length', kind='float')}
+    table('flowline_vaa', 'chn_flowline_vaa',
+          ['flowline_id', 'to_flowline_id', 'work_unit_code', 'strahler_order', 'stream_level', 'terminal_path_id',
+           'hydro_seq', 'level_path_id', 'dn_level_path_id', 'dn_hydro_seq', 'dn_minor_hydro_seq', 'start_flag',
+           'terminal_flag', 'divergence', 'return_divergence', 'arbolate_sum_km', 'arbolate_sum_area_sq_km',
+           'path_length_km', 'last_validation_date'], vaa)
+
+    def catchment(rec, v):
+        fid = uuid_sql(rec.get(v, 'feature_id'))
+        return None if fid is None else {
+            'feature_id': fid, 'work_unit_code': rec.get(v, 'work_unit_code', kind='str') or unit,
+            'mainstem_id': uuid_sql(rec.get(v, 'mainstem_id')),
+            'catchment_aggregate_code': rec.get(v, 'catchment_aggregate_code', kind='str'),
+            'area_sq_km': rec.get(v, 'area_sq_km', kind='float')}
+    table('catchment', 'chn_catchment',
+          ['feature_id', 'work_unit_code', 'mainstem_id', 'catchment_aggregate_code', 'area_sq_km',
+           'last_validation_date', 'chn_catchment_shape'], catchment, 'chn_catchment_shape', simp=True)
+
+    def waterbody(rec, v):
+        fid = uuid_sql(rec.get(v, 'feature_id'))
+        if fid is None:
+            return None
+        r = {'feature_id': fid, 'work_unit_code': rec.get(v, 'work_unit_code', kind='str') or unit,
+             'mainstem_id': uuid_sql(rec.get(v, 'mainstem_id')), 'feature_type': rec.get(v, 'feature_type', kind='int'),
+             'feature_type_en': rec.get(v, 'feature_type_en', kind='str'),
+             'permanency': rec.get(v, 'permanency', kind='int'), 'isolated': chn_flag(rec.get(v, 'isolated')),
+             'visibility_filter': rec.get(v, 'visibility_filter', kind='int'),
+             'area_sq_km': rec.get(v, 'area_sq_km', kind='float')}
+        r.update(names(rec, v))
+        return r
+    table('waterbody', 'chn_waterbody',
+          ['feature_id', 'work_unit_code', 'mainstem_id', 'feature_type', 'feature_type_en', 'permanency', 'isolated',
+           'name_id', 'name_en', 'name_fr', 'visibility_filter', 'area_sq_km', 'last_validation_date',
+           'chn_waterbody_shape'], waterbody, 'chn_waterbody_shape')
+
+    def hydroloc(rec, v):
+        fid = uuid_sql(rec.get(v, 'feature_id'))
+        if fid is None:
+            return None
+        r = {'feature_id': fid, 'work_unit_code': rec.get(v, 'work_unit_code', kind='str') or unit,
+             'mainstem_id': uuid_sql(rec.get(v, 'mainstem_id')),
+             'catchment_aggregate_code': rec.get(v, 'catchment_aggregate_code', kind='str'),
+             'feature_type': rec.get(v, 'feature_type', kind='int'),
+             'feature_type_en': rec.get(v, 'feature_type_en', kind='str'),
+             'station_id': rec.get(v, 'station_id', kind='str'), 'obstacle_id': uuid_sql(rec.get(v, 'obstacle_id')),
+             'is_nexus': chn_flag(rec.get(v, 'is_nexus')),
+             'is_work_unit_connector': chn_flag(rec.get(v, 'is_work_unit_connector')),
+             'is_watershed_outlet': chn_flag(rec.get(v, 'is_watershed_outlet')),
+             'is_waterbody_outlet': chn_flag(rec.get(v, 'is_waterbody_outlet')),
+             'start_flag': rec.get(v, 'start_flag', kind='int'), 'terminal_flag': rec.get(v, 'terminal_flag', kind='int')}
+        r.update(names(rec, v))
+        return r
+    table('hydrolocation', 'chn_hydrolocation',
+          ['feature_id', 'work_unit_code', 'mainstem_id', 'catchment_aggregate_code', 'feature_type', 'feature_type_en',
+           'station_id', 'obstacle_id', 'name_id', 'name_en', 'name_fr', 'is_nexus', 'is_work_unit_connector',
+           'is_watershed_outlet', 'is_waterbody_outlet', 'start_flag', 'terminal_flag', 'last_validation_date',
+           'chn_hydrolocation_shape'], hydroloc, 'chn_hydrolocation_shape')
+    con.close()
+    return written
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('kind', choices=('vpu', 'wbd', 'hr'))
-    ap.add_argument('unit', help='VPU (03S), HU2 region (03) or, for hr, HU4 (0420)')
+    ap.add_argument('kind', choices=('vpu', 'wbd', 'hr', 'chn'))
+    ap.add_argument('unit', help='VPU (03S), HU2 region (03), HU4 for hr (0420) or CHN work unit (01DM000)')
     ap.add_argument('--workdir', default=r'F:\nhdplus')
     ap.add_argument('--download', action='store_true')
     ap.add_argument('--layers', default='flowline,catchment,plusflow,vaa')
@@ -651,6 +836,30 @@ def main():
             raise SystemExit('missing %s (use --download)' % gpkg)
         print('HR HU4 %s from %s' % (hu4, gpkg))
         written += load_hr(gpkg, hu4, d, a.db, layers, a.simplify_catchment)
+    elif a.kind == 'chn':
+        unit = a.unit.upper()
+        if not re.fullmatch(r'\d{2}[A-Z]{2}\d{3}', unit):
+            raise SystemExit('CHN work unit is like 01DM000')
+        d = os.path.join(a.workdir, 'chn_' + unit)
+        gpkg = os.path.join(d, 'files', 'chn_rhc_%s.gpkg' % unit)
+        if a.download and not os.path.exists(gpkg):
+            arc = fetch(CHN_URL % unit, os.path.join(d, 'chn_rhc_%s.zip' % unit))
+            with zipfile.ZipFile(arc) as z:
+                name = [n for n in z.namelist() if n.lower() == 'chn_rhc_%s.gpkg' % unit.lower()]
+                if len(name) != 1:
+                    raise SystemExit('%s: expected chn_rhc_%s.gpkg, found %s' % (arc, unit, z.namelist()))
+                os.makedirs(os.path.dirname(gpkg), exist_ok=True)
+                with z.open(name[0]) as src_f, open(gpkg + '.part', 'wb') as dst_f:
+                    while True:
+                        b = src_f.read(1 << 22)
+                        if not b:
+                            break
+                        dst_f.write(b)
+                os.replace(gpkg + '.part', gpkg)
+        if not os.path.exists(gpkg):
+            raise SystemExit('missing %s (use --download)' % gpkg)
+        print('CHN work unit %s from %s' % (unit, gpkg))
+        written += load_chn(gpkg, unit, d, a.db, a.simplify_catchment)
     else:
         hu2 = a.unit.zfill(2)
         if not re.fullmatch(r'\d{2}', hu2):

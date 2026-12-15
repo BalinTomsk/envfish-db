@@ -2,6 +2,22 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-14: **geomap: Canadian Hydrospatial Network tables `chn_*` + loader `nhdplus_load.py chn <unit>`.** NRCan's
+  CHN (high-resolution network from the HRDEM, replacing the NHN) per work unit: `chn_work_unit`, `chn_flowline`,
+  `chn_flowline_vaa` (to_flowline_id = next reach downstream, NHDPlus-style hydro_seq / level path / arbolate sums),
+  `chn_catchment`, `chn_waterbody`, `chn_hydrolocation` (nexus, dams, gauges, outlets). Separate from nhd_* because every
+  CHN id is a UUID (BINARY(16), UUID_TO_BIN); name_id is the CGNDB key. Read from the unit's GeoPackage with sqlite3.
+  Only region 01 is released (33 work units in NB / NS / PE, 2.2 GB, Nov 2026). Test first: unit_test@GeomapChn.sql
+  (5) failed without the tables, passes with them; all 12 geomap tests pass in a throwaway database. 01DM000 checked in a
+  throwaway database: 3,235 flowlines / catchments, 3,176 VAA (all reach their flowline; the 44 without a downstream
+  link are the 44 terminal outlets), 797 lake links, 8 dams. Tables created live in geomap (binlog off) and the 33
+  units loaded the same day: 33 work units (98,891 km2), 408,348 flowlines, 405,423 VAA, 407,718 catchments (74,986 km2;
+  the unit outlines take in sea), 51,909 waterbodies (7,621 named), 396,585 hydrolocations (1,321 dams). NRCan's 01DH000
+  file also carries 7,051 VAA rows of an older build (2025-12-20) whose flowlines were redrawn with new ids (20 more in
+  three other units): the loader now keeps a VAA row only when its flowline is in the same file, and the 7,071 already
+  loaded were deleted (binlog off). After that no downstream link points at a missing flowline; 19 links cross from one
+  unit into the next; 616 flowlines (442 of them through lakes) have no catchment in the source.
+
 - 2026-12-14: **geomap: NHDPlus HR loader (`nhdplus_load.py hr <HU4>`).** Reads the USGS NHDPlus HR GeoPackage of one
   HU4 (`StagedProducts/Hydrography/NHDPlusHR/VPU/Current/GPKG/`, 233 units, 116 GB) with Python's sqlite3, so no GDAL:
   GeoPackage blobs are decoded (GP header + envelope, then WKB, Z / M dropped). NHDFlowline, NHDPlusCatchment,
