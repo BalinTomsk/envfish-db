@@ -217,3 +217,196 @@ CREATE TABLE wbd_huc
     SPATIAL INDEX SIDX_wbd_huc (wbd_huc_shape),
     CONSTRAINT CK_wbd_huc_code CHECK (REGEXP_LIKE(huc, '^([0-9]{2}){1,8}$'))
 ) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ============================================================================================================
+-- Canadian Hydrospatial Network (CHN / RHC, Natural Resources Canada, 2026-12-14). geomap only: NRCan's
+--   high-resolution network built from the HRDEM, published per work unit (01DM000: WSC sub-sub-drainage area + 3
+--   digits). It replaces the National Hydro Network; in Dec 2026 only 61 units of region 01 (NB / NS / PE) are out.
+--   Separate tables from nhd_*: every CHN id is a UUID (BINARY(16), UUID_TO_BIN / BIN_TO_UUID without swap), which
+--   the BIGINT comid of nhd_* cannot hold. Field names follow the English GeoPackage layers (flowline, catchment,
+--   flowline_vaa, waterbody, hydrolocation, work_unit). work_unit_code says which unit a row came from, so one unit
+--   reloads on its own. Shapes: EPSG 4617 (NAD83(CSRS)) in the files, stored 2-D SRID 4326 like the NHD tables.
+--   name_id: the CGNDB unique key (32 hex), the id FishFind keeps for Canadian water bodies.
+-- ============================================================================================================
+
+-- ------------------------------------------------------------------------------------------------------------
+-- chn_work_unit: one row per work unit (its outline). to_work_unit_code: the unit it drains to. grade: NRCan's
+--   four / five-letter quality grade. wsc_*: Water Survey of Canada drainage area codes (major / sub / sub-sub).
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE chn_work_unit
+(
+    work_unit_code       VARCHAR(10)   NOT NULL,
+    to_work_unit_code    VARCHAR(10)   NULL,
+    grade                VARCHAR(8)    NULL,
+    area_sq_km           DOUBLE        NULL,
+    wsc_mda              VARCHAR(4)    NULL,
+    wsc_sda              VARCHAR(4)    NULL,
+    wsc_ssda             VARCHAR(5)    NULL,
+    fda                  VARCHAR(5)    NULL,
+    ocean_en             VARCHAR(60)   NULL,
+    wsc_mda_name_en      VARCHAR(120)  NULL,
+    wsc_sda_name_en      VARCHAR(120)  NULL,
+    wsc_ssda_name_en     VARCHAR(120)  NULL,
+    last_validation_date DATE          NULL,
+    chn_work_unit_shape  GEOMETRY      NOT NULL SRID 4326,
+    chn_work_unit_stamp  DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_chn_work_unit PRIMARY KEY (work_unit_code),
+    SPATIAL INDEX SIDX_chn_work_unit (chn_work_unit_shape)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- chn_flowline: flowline layer, one row per reach. feature_type: 1 potential flowline, 2 inferred waterbody flowline
+--   (through a lake), 7 coastline, ... (feature_type_en keeps NRCan's text). waterbody_id: the chn_waterbody the reach
+--   runs through. from_node / to_node: hydrolocation-style node UUIDs. flow_direction 1 = with digitized.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE chn_flowline
+(
+    feature_id               BINARY(16)    NOT NULL,
+    work_unit_code           VARCHAR(10)   NOT NULL,
+    catchment_id             BINARY(16)    NULL,
+    flowpath_id              BINARY(16)    NULL,
+    mainstem_id              BINARY(16)    NULL,
+    waterbody_id             BINARY(16)    NULL,
+    catchment_aggregate_code VARCHAR(16)   NULL,
+    feature_type             SMALLINT      NULL,
+    feature_type_en          VARCHAR(60)   NULL,
+    permanency               TINYINT       NULL,
+    isolated                 TINYINT       NULL,
+    name_id                  VARCHAR(40)   NULL,
+    name_en                  VARCHAR(255)  NULL,
+    name_fr                  VARCHAR(255)  NULL,
+    flow_priority            TINYINT       NULL,
+    flow_direction           TINYINT       NULL,
+    from_node                BINARY(16)    NULL,
+    to_node                  BINARY(16)    NULL,
+    length_km                DOUBLE        NULL,
+    slope                    DOUBLE        NULL,
+    last_validation_date     DATE          NULL,
+    md_id                    VARCHAR(60)   NULL,
+    chn_flowline_shape       GEOMETRY      NOT NULL SRID 4326,
+    chn_flowline_stamp       DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_chn_flowline PRIMARY KEY (feature_id),
+    KEY IX_chn_flowline_unit (work_unit_code),
+    KEY IX_chn_flowline_nodes (from_node, to_node),
+    KEY IX_chn_flowline_to_node (to_node),
+    KEY IX_chn_flowline_waterbody (waterbody_id),
+    KEY IX_chn_flowline_catchment (catchment_id),
+    KEY IX_chn_flowline_name (name_id),
+    SPATIAL INDEX SIDX_chn_flowline (chn_flowline_shape)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- chn_flowline_vaa: flowline_vaa layer, one row per networked flowline (flowline_id). to_flowline_id: the next reach
+--   downstream (NULL at an outlet or at a unit edge whose neighbour is not loaded): the CHN stand-in for PlusFlow.
+--   hydro_seq / dn_hydro_seq / level_path_id / terminal_path_id: NHDPlus-style network ids (integers, unique per
+--   release). arbolate_sum_km / arbolate_sum_area_sq_km: upstream length and area; path_length_km to the outlet.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE chn_flowline_vaa
+(
+    flowline_id              BINARY(16)    NOT NULL,
+    to_flowline_id           BINARY(16)    NULL,
+    work_unit_code           VARCHAR(10)   NOT NULL,
+    strahler_order           SMALLINT      NULL,
+    stream_level             SMALLINT      NULL,
+    terminal_path_id         BIGINT        NULL,
+    hydro_seq                BIGINT        NULL,
+    level_path_id            BIGINT        NULL,
+    dn_level_path_id         BIGINT        NULL,
+    dn_hydro_seq             BIGINT        NULL,
+    dn_minor_hydro_seq       BIGINT        NULL,
+    start_flag               TINYINT       NULL,
+    terminal_flag            TINYINT       NULL,
+    divergence               TINYINT       NULL,
+    return_divergence        TINYINT       NULL,
+    arbolate_sum_km          DOUBLE        NULL,
+    arbolate_sum_area_sq_km  DOUBLE        NULL,
+    path_length_km           DOUBLE        NULL,
+    last_validation_date     DATE          NULL,
+    chn_flowline_vaa_stamp   DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_chn_flowline_vaa PRIMARY KEY (flowline_id),
+    KEY IX_chn_flowline_vaa_unit (work_unit_code),
+    KEY IX_chn_flowline_vaa_to (to_flowline_id),
+    KEY IX_chn_flowline_vaa_hydro_seq (hydro_seq),
+    KEY IX_chn_flowline_vaa_dn (dn_hydro_seq),
+    KEY IX_chn_flowline_vaa_level_path (level_path_id, hydro_seq),
+    KEY IX_chn_flowline_vaa_terminal (terminal_path_id),
+    CONSTRAINT CK_chn_flowline_vaa_div CHECK (divergence IS NULL OR divergence IN (0, 1, 2))
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- chn_catchment: catchment layer, the local drainage of one flowline (chn_flowline.catchment_id = feature_id).
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE chn_catchment
+(
+    feature_id               BINARY(16)    NOT NULL,
+    work_unit_code           VARCHAR(10)   NOT NULL,
+    mainstem_id              BINARY(16)    NULL,
+    catchment_aggregate_code VARCHAR(16)   NULL,
+    area_sq_km               DOUBLE        NULL,
+    last_validation_date     DATE          NULL,
+    chn_catchment_shape      GEOMETRY      NOT NULL SRID 4326,
+    chn_catchment_stamp      DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_chn_catchment PRIMARY KEY (feature_id),
+    KEY IX_chn_catchment_unit (work_unit_code, catchment_aggregate_code),
+    SPATIAL INDEX SIDX_chn_catchment (chn_catchment_shape),
+    CONSTRAINT CK_chn_catchment_area CHECK (area_sq_km IS NULL OR area_sq_km >= 0)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- chn_waterbody: waterbody layer (lakes, reservoirs, ocean / Great Lake parts). feature_type: 0 not identified, 4
+--   ocean or great lake, ... (feature_type_en). visibility_filter: NRCan's display scale class.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE chn_waterbody
+(
+    feature_id               BINARY(16)    NOT NULL,
+    work_unit_code           VARCHAR(10)   NOT NULL,
+    mainstem_id              BINARY(16)    NULL,
+    feature_type             SMALLINT      NULL,
+    feature_type_en          VARCHAR(60)   NULL,
+    permanency               TINYINT       NULL,
+    isolated                 TINYINT       NULL,
+    name_id                  VARCHAR(40)   NULL,
+    name_en                  VARCHAR(255)  NULL,
+    name_fr                  VARCHAR(255)  NULL,
+    visibility_filter        INT           NULL,
+    area_sq_km               DOUBLE        NULL,
+    last_validation_date     DATE          NULL,
+    chn_waterbody_shape      GEOMETRY      NOT NULL SRID 4326,
+    chn_waterbody_stamp      DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_chn_waterbody PRIMARY KEY (feature_id),
+    KEY IX_chn_waterbody_unit (work_unit_code),
+    KEY IX_chn_waterbody_name (name_id),
+    SPATIAL INDEX SIDX_chn_waterbody (chn_waterbody_shape)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- chn_hydrolocation: hydrolocation layer, network points: nexus (catchment outlets), dams (feature_type 2) and other
+--   obstacles (obstacle_id), gauges (station_id = WSC station), unit connectors and watershed / waterbody outlets.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE chn_hydrolocation
+(
+    feature_id                  BINARY(16)    NOT NULL,
+    work_unit_code              VARCHAR(10)   NOT NULL,
+    mainstem_id                 BINARY(16)    NULL,
+    catchment_aggregate_code    VARCHAR(16)   NULL,
+    feature_type                SMALLINT      NULL,
+    feature_type_en             VARCHAR(60)   NULL,
+    station_id                  VARCHAR(20)   NULL,
+    obstacle_id                 BINARY(16)    NULL,
+    name_id                     VARCHAR(40)   NULL,
+    name_en                     VARCHAR(255)  NULL,
+    name_fr                     VARCHAR(255)  NULL,
+    is_nexus                    TINYINT       NULL,
+    is_work_unit_connector      TINYINT       NULL,
+    is_watershed_outlet         TINYINT       NULL,
+    is_waterbody_outlet         TINYINT       NULL,
+    start_flag                  TINYINT       NULL,
+    terminal_flag               TINYINT       NULL,
+    last_validation_date        DATE          NULL,
+    chn_hydrolocation_shape     POINT         NOT NULL SRID 4326,
+    chn_hydrolocation_stamp     DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_chn_hydrolocation PRIMARY KEY (feature_id),
+    KEY IX_chn_hydrolocation_unit (work_unit_code, feature_type),
+    KEY IX_chn_hydrolocation_station (station_id),
+    SPATIAL INDEX SIDX_chn_hydrolocation (chn_hydrolocation_shape)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
