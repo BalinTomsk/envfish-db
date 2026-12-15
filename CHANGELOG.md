@@ -20,7 +20,9 @@ RegulationEditor TEST 7 fixture gets a state. Full run: 700 PASS, the same 15 ol
 `sp_regulation_upsert` there was the older docapi version). On CTRL a Manitoba lake no longer gets an Ontario zone-4
 rule; on 300 sampled lakes the public set is unchanged for 297, and the 3 that differ lost a rule from another
 province's zone or gained their own province's. FishFind.Checks with FISHFIND_LOCAL_REGULATION_TESTS=1: 1,125 pass.
-Not applied to production.
+**Applied to production 2026-12-15** (targeted script of the 9 objects, one transaction, after a read-only
+preflight: prod held the same 3 old definitions as CTRL and lacked the other 6; logs in `F:\regzone_prod`). After
+counts match CTRL: the Manitoba sample lake lost the Ontario zone-4 rule.
 
 - 2026-12-15: **geomap: Mexico hydrography `inegi_*` + loader `nhdplus_load.py inegi <RHnn>`.** USGS NHD stops at the
   border (NHDPlus HR has only the Mexican land draining to the US), so Mexico comes from INEGI's Red Hidrográfica
