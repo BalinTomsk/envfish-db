@@ -1,6 +1,7 @@
 """envmap/load/park_load.py: park and protected-area boundaries of the US and Canada -> MySQL script for envmap.park.
 
-  python -I park_load.py padus --state MT [--state ID ...] [--workdir F:\\parks] [--simplify DEG] [--db envmap]
+  python -I park_load.py padus --state MT [--state ID ...] [--class fee|easement|designation|proclamation|marine|rest ...]
+                               [--workdir F:\\parks] [--simplify DEG] [--db envmap]
                                [--apply docker:mysql-local]
   python -I park_load.py cpcad [--province ON ...] [--marine | --marine-only] [--workdir F:\\parks] [--simplify DEG] [--db envmap]
                                [--apply docker:mysql-local]
@@ -16,6 +17,14 @@ lon/lat here with pyproj, paged; every page is kept in
          LOC / DIST local, TRIB tribal, PVT / NGO private; UNK / JNT / DESG use Own_Type the same way, else
          other); park_manager = Mang_Name decoded; park_iucn Ia..VI (others NULL); park_year = Date_Est when it is a
          year; park_area_sq_km = sum of GIS_Acres.
+         --class picks PAD-US feature classes (default fee). The other four come from USGS's combined PAD-US 4.1 layer
+         (all classes, FeatClass column; the National Map service above has only Fee):
+         https://services.arcgis.com/v01gqwM5QqNysAAi/arcgis/rest/services/Protection_Mechanism_Category_PADUS/FeatureServer/0
+         easement (conservation easements), designation (wilderness, ACEC, ... over other land), proclamation
+         (proclamation and planning boundaries) and marine; 'rest' = those four. Grouped like Fee; park_source_id is
+         <ST>:<E|D|P|M>:<sha1 of class + key, 16 hex>, so they never collide with the Fee rows. With --state ALL each
+         class loads the State_Nm values it has (marine: also UM, and UNKF = federal waters, stored with no park_state).
+         PAD-US Marine is largely the NOAA MPA inventory again (source noaampa below): expect overlap between the two.
   noaampa NOAA Marine Protected Areas Inventory 2024 (US marine protected areas, IUCN-categorised; PAD-US's own
          Marine class is only in its geodatabase download), NOAA's public feature service
          https://services2.arcgis.com/C8EMgrsFcRFL6LrL/arcgis/rest/services/NOAA_MPA_Inventory_2023/FeatureServer/0
@@ -57,6 +66,10 @@ from envmap_sql import Raw, SqlWriter, apply, geom_sql
 
 PADUS = 'https://edits.nationalmap.gov/arcgis/rest/services/PAD-US/PAD_US_4_1/MapServer/0'
 CPCAD = 'https://maps-cartes.ec.gc.ca/arcgis/rest/services/CWS_SCF/CPCAD/MapServer/0'
+PADUS_ALL = ('https://services.arcgis.com/v01gqwM5QqNysAAi/arcgis/rest/services/Protection_Mechanism_Category_PADUS'
+             '/FeatureServer/0')
+PADUS_CLASSES = OrderedDict([('fee', ('Fee', '')), ('easement', ('Easement', 'E')), ('designation', ('Designation', 'D')),
+                             ('proclamation', ('Proclamation', 'P')), ('marine', ('Marine', 'M'))])
 NOAAMPA = 'https://services2.arcgis.com/C8EMgrsFcRFL6LrL/arcgis/rest/services/NOAA_MPA_Inventory_2023/FeatureServer/0'
 MPA_STATE = {'ASM': 'AS', 'PRI': 'PR', 'US-VI': 'VI', 'US-GU': 'GU', 'US-MP': 'MP', 'US-AS': 'AS', 'US-PR': 'PR'}
 MPA_LEVEL = {'federal': 'federal', 'state': 'state', 'territorial': 'state', 'local': 'local', 'tribal': 'tribal'}
@@ -83,19 +96,28 @@ class FetchError(Exception):
 def get_json(url, params, tries=4, fatal=True):
     """The JSON answer of one GET; after `tries` failures exit, or raise FetchError when not `fatal`."""
     q = url + '?' + urllib.parse.urlencode(params)
-    for i in range(tries):
+    i = waits = 0
+    while i < tries:
+        i += 1
         try:
             with urllib.request.urlopen(urllib.request.Request(q, headers={'User-Agent': UA}), timeout=300) as r:
                 d = json.loads(r.read().decode('utf-8'))
             if 'error' in d:
+                if d['error'].get('code') == 429 and waits < 60:
+                    # ArcGIS Online quota (60 large-geometry queries a minute): wait it out, the same request again;
+                    # not a failure, so it neither shrinks the page nor coarsens the shape
+                    waits += 1
+                    i -= 1
+                    time.sleep(61)
+                    continue
                 raise RuntimeError(d['error'])
             return d
         except Exception as e:  # network or service error: wait and retry
-            if i == tries - 1:
+            if i == tries:
                 if not fatal:
                     raise FetchError(str(e))
                 raise SystemExit('request failed: %s\n  %s' % (e, q[:300]))
-            time.sleep(5 * (i + 1))
+            time.sleep(5 * i)
 
 
 def domains(url):
@@ -255,12 +277,29 @@ def padus_level(p):
     return PADUS_LEVEL.get(t, 'other')
 
 
-def load_padus(states, simplify, pages_dir, w):
-    dom = domains(PADUS)
+def padus_states(cls):
+    """The State_Nm values the combined layer has for one feature class (sorted)."""
+    d = get_json(PADUS_ALL + '/query', {'where': "FeatClass = '%s'" % cls, 'outFields': 'State_Nm', 'f': 'json',
+                                        'returnDistinctValues': 'true', 'returnGeometry': 'false'})
+    return sorted({(f['attributes'].get('State_Nm') or '').strip() for f in d.get('features', [])} - {''})
+
+
+def load_padus(states, simplify, pages_dir, w, klass='fee'):
+    """One PAD-US feature class of the given states. Fee reads the National Map layer (page cache padus_<ST>, row ids
+    <ST>:<hash>, as loaded first); the other classes read the combined layer (padus_<letter>_<ST>, <ST>:<letter>:<hash>)."""
+    cls, letter = PADUS_CLASSES[klass]
+    url = PADUS if klass == 'fee' else PADUS_ALL
+    dom = domains(url)
     des, mang = dom.get('Des_Tp', {}), dom.get('Mang_Name', {})
+    if states is None:
+        states = US_STATES if klass == 'fee' else padus_states(cls)
     for st in states:
         groups = OrderedDict()
-        for p, g in features(PADUS, "State_Nm = '%s'" % st, simplify, pages_dir, 'padus_' + st):
+        if klass == 'fee':
+            where, tag = "State_Nm = '%s'" % st, 'padus_' + st
+        else:
+            where, tag = "State_Nm = '%s' AND FeatClass = '%s'" % (st, cls), 'padus_%s_%s' % (letter.lower(), st)
+        for p, g in features(url, where, simplify, pages_dir, tag):
             name = cut(p.get('Unit_Nm'), 255)
             g = polygonal(g, simplify)
             if not name or g is None:
@@ -276,14 +315,19 @@ def load_padus(states, simplify, pages_dir, w):
                 [q for part in grp['parts'] for q in polygons(part)]), 0)
             if g is None:
                 continue
-            sid = st_ + ':' + hashlib.sha1('|'.join((st_, name, dtp, mname)).encode('utf-8')).hexdigest()[:16]
+            if klass == 'fee':
+                sid = st_ + ':' + hashlib.sha1('|'.join((st_, name, dtp, mname)).encode('utf-8')).hexdigest()[:16]
+            else:
+                sid = '%s:%s:%s' % (st_, letter, hashlib.sha1('|'.join((cls, st_, name, dtp, mname)).encode('utf-8'))
+                                    .hexdigest()[:16])
             iucn = p.get('IUCN_Cat')
-            w.add({'park_country': 'US', 'park_state': st_, 'park_states': None, 'park_name': name,
+            w.add({'park_country': 'US', 'park_state': st_ if st_ in US_STATES or st_ == 'UM' else None,
+                   'park_states': None, 'park_name': name,
                    'park_type': cut(des.get(dtp, dtp), 100), 'park_level': padus_level(p),
                    'park_manager': cut(mang.get(mname, mname), 255), 'park_iucn': iucn if iucn in IUCN else None,
                    'park_year': grp['year'], 'park_area_sq_km': round(grp['acres'] * 0.00404685642, 4) or None,
                    'park_url': None, 'park_source': 'PADUS', 'park_source_id': sid, 'park_shape': Raw(geom_sql(g))})
-        print('  %s: %d parks' % (st, len(groups)), flush=True)
+        print('  %s %s: %d parks' % (cls, st, len(groups)), flush=True)
 
 
 def load_cpcad(provinces, marine, simplify, pages_dir, w, marine_only=False):
@@ -353,6 +397,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('source', choices=('padus', 'cpcad', 'noaampa'))
     ap.add_argument('--state', action='append', default=[], help='padus: state code, repeatable; ALL = every state')
+    ap.add_argument('--class', dest='klass', action='append', default=[],
+                    help='padus: %s or rest (the four after fee), repeatable; default fee' % ' | '.join(PADUS_CLASSES))
     ap.add_argument('--province', action='append', default=[], help='cpcad: province code, repeatable (default all)')
     ap.add_argument('--marine', action='store_true', help='cpcad: also marine zones')
     ap.add_argument('--marine-only', action='store_true', help='cpcad: only marine zones')
@@ -366,10 +412,21 @@ def main():
 
     d = os.path.join(a.workdir, a.source)
     if a.source == 'padus':
-        states = US_STATES if [s.upper() for s in a.state] == ['ALL'] else [s.upper() for s in a.state]
-        if not states or set(states) - set(US_STATES):
+        classes = []
+        for k in [k.lower() for k in a.klass] or ['fee']:
+            for c in (list(PADUS_CLASSES)[1:] if k == 'rest' else [k]):
+                if c not in PADUS_CLASSES:
+                    raise SystemExit('--class: %s or rest' % ' | '.join(PADUS_CLASSES))
+                if c not in classes:
+                    classes.append(c)
+        every = [s.upper() for s in a.state] == ['ALL']
+        states = None if every else [s.upper() for s in a.state]
+        extra = {'UM', 'UNKF'} if 'marine' in classes else set()
+        if not every and (not states or set(states) - set(US_STATES) - extra):
             raise SystemExit('--state: one or more of %s, or ALL' % ' '.join(US_STATES))
-        tag = 'all' if len(states) > 3 else '_'.join(states)
+        tag = 'all' if every or len(states) > 3 else '_'.join(states)
+        if classes != ['fee']:
+            tag = ('rest' if classes == list(PADUS_CLASSES)[1:] else '_'.join(classes)) + '_' + tag
     elif a.source == 'cpcad':
         provs = [p.upper() for p in a.province]
         if set(provs) - set(CA_LOC.values()):
@@ -380,7 +437,8 @@ def main():
     out = os.path.join(d, 'ENVMAP_WRITE_park_%s_%s.sql' % (a.source, tag))
     w = SqlWriter(out, a.db, 'park', COLS, keys={'park_source', 'park_source_id'})
     if a.source == 'padus':
-        load_padus(states, a.simplify, os.path.join(d, 'pages'), w)
+        for c in classes:
+            load_padus(states, a.simplify, os.path.join(d, 'pages'), w, c)
     elif a.source == 'cpcad':
         load_cpcad(provs, a.marine, a.simplify, os.path.join(d, 'pages'), w, a.marine_only)
     else:

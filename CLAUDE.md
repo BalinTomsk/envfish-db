@@ -672,8 +672,11 @@ A water-body merge runs `sp_merge_lakes` here (shapes, dams, waterfalls and `lak
 - **Sort buffer**: the ordered feature lists sort whole GeoJSON features; one big outline exceeds the default 256 KB
   `sort_buffer_size` (ERROR 1038). The two shape readers raise the session value to 64 MB and restore it on every exit.
 - **`park`** (2026-12-14, envmap-only): US / Canada park boundaries, unique per `park_source` + `park_source_id`
-  (PAD-US 4.1 Fee, CPCAD land + marine, NOAA MPA Inventory for US marine areas: PAD-US's own Marine class is only in its
-  geodatabase download). Loader `load/park_load.py padus --state XX|ALL` / `park_load.py cpcad [--province XX]
+  (PAD-US 4.1 Fee + Easement / Designation / Proclamation / Marine, CPCAD land + marine, NOAA MPA Inventory for US marine
+  areas; PAD-US Marine and NOAA MPA overlap). Loader `load/park_load.py padus --state XX|ALL [--class fee|easement|
+  designation|proclamation|marine|rest]` (Fee from the National Map layer; the other classes from USGS's public combined
+  PAD-US 4.1 feature service on ArcGIS Online, ids `<ST>:<E|D|P|M>:<hash>`; the ScienceBase geodatabase sits behind a
+  captcha) / `park_load.py cpcad [--province XX]
   [--marine | --marine-only]` / `park_load.py noaampa`
   (ArcGIS REST layers as GeoJSON, pages cached under `--workdir`; a page that times out is asked again smaller, down to
   one feature, then with coarser server simplification; `--page N` starts small). PAD-US parcels merged per state +
