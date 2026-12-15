@@ -25,6 +25,10 @@ chn  one Canadian Hydrospatial Network work unit (01DM000 ...) from NRCan
      (ftp.maps.canada.ca/pub/nrcan_rncan/vector/chn_rhc/workunit_unitetravail/chn_rhc_<unit>.zip, one GeoPackage),
      read with sqlite3: work_unit, flowline, flowline_vaa, catchment, waterbody, hydrolocation -> chn_* (UUID ids as
      BINARY(16)). Work files in <workdir>\\chn_<unit>.
+inegi one INEGI Red Hidrográfica 1:50 000 ed. 2.0 Región Hidrológica (RH01 .. RH37, Mexico) from inegi.org.mx
+     (region_hidrografica/<upc>_s.zip, upc 702825006975 + region): every sub-basin's subc / hl / dr / ha / to shapefiles
+     -> inegi_subbasin, inegi_flowline, inegi_drain_point, inegi_waterbody, inegi_place_name. Work files in
+     <workdir>\\inegi_<RH>.
 nhd  one plain NHD High Resolution HU4 (Alaska: 1901-1903, 1905-1909) from the USGS National Map staged products
      (StagedProducts/Hydrography/NHD/HU4/GPKG/NHD_H_<HU4>_HU4_GPKG.zip), read with sqlite3: NHDFlowline, NHDFlow,
      NHDWaterbody + NHDArea, NHDPoint + NHDLine -> nhdh_flowline, nhdh_flow, nhdh_waterbody, nhdh_feature (ids are the
@@ -1008,9 +1012,167 @@ def load_nhdh(gpkg, hu4, d, db):
     return written
 
 
+# ---------------------------------------------------------------------------------------------------- INEGI (Mexico)
+INEGI_URL = ('https://www.inegi.org.mx/contenidos/productos/prod_serv/contenidos/espanol/bvinegi/productos/geografia/'
+             'hidrogeolo/region_hidrografica/%d_s.zip')
+INEGI_UPC0 = 702825006975   # RH01 = 702825006976 ... RH37 = 702825007012 (INEGI catalogue, Dec 2026)
+INEGI_LAYERS = ('subc', 'hl', 'dr', 'ha', 'to')
+
+
+def inegi_files(src):
+    """{cve_subc: {layer: path}} of every sub-basin folder under an extracted region zip (files <CVE>_<layer>.shp)."""
+    found = {}
+    for d, _, files in os.walk(src):
+        for f in files:
+            m = re.fullmatch(r'(RH\d\d[A-Za-z]{2})_(subc|hl|dr|ha|to)\.shp', f, re.I)
+            if m:
+                cve = m.group(1)[:4].upper() + m.group(1)[4].upper() + m.group(1)[5].lower()
+                found.setdefault(cve, {})[m.group(2).lower()] = os.path.join(d, f)
+    return found
+
+
+def single_line(g):
+    """LINESTRING of a line geometry: parts merged; if they do not join, the longest part (counted by the caller)."""
+    if g.geom_type == 'LineString':
+        return g, False
+    merged = shapely.line_merge(g) if g.geom_type == 'MultiLineString' else g
+    if merged.geom_type == 'LineString':
+        return merged, False
+    parts = [x for x in getattr(merged, 'geoms', []) if x.geom_type == 'LineString']
+    return (max(parts, key=lambda x: x.length), True) if parts else (None, True)
+
+
+def first_point(g):
+    if g.geom_type == 'Point':
+        return g
+    pts = [x for x in getattr(g, 'geoms', []) if x.geom_type == 'Point']
+    return pts[0] if pts else None
+
+
+def load_inegi(src, rh, d, db):
+    """INEGI Red Hidrográfica 1:50 000 ed. 2.0 of one Región Hidrológica: every sub-basin folder -> inegi_*."""
+    subs = inegi_files(src)
+    if not subs:
+        raise SystemExit('no INEGI sub-basin shapefiles under %s' % src)
+    tables = {
+        'subc': ('inegi_subbasin', ['cve_subc', 'cve_rh', 'rh_name', 'cve_cue', 'basin_name', 'subbasin_name', 'area_km2',
+                                    'perimeter_km', 'basin_type', 'drain_to_1', 'outlets_1', 'drain_to_2', 'outlets_2',
+                                    'drain_to_3', 'outlets_3', 'drain_to_4', 'outlets_4', 'total_outlets',
+                                    'inegi_subbasin_shape'], {'cve_subc'}),
+        'hl': ('inegi_flowline', ['id', 'cve_subc', 'clave50k', 'tipo', 'entidad', 'fc', 'condicion', 'edicion', 'fdate',
+                                  'length_m', 'id_drena', 'flow_dir', 'enabled', 'desc_enabl', 'cali_repr', 'sequence_id',
+                                  'stream_order', 'stream_level', 'arb_sum_m', 'path_len_m', 'inegi_flowline_shape'], {'id'}),
+        'dr': ('inegi_drain_point', ['cve_subc', 'id_drena', 'id', 'tipo', 'condicion', 'arb_sum', 'num_lines',
+                                     'inegi_drain_point_shape'], {'cve_subc', 'id_drena'}),
+        'ha': ('inegi_waterbody', ['cve_subc', 'idbd', 'fc', 'condicion', 'inegi_waterbody_shape'], {'cve_subc', 'idbd'}),
+        'to': ('inegi_place_name', ['identifica', 'cve_subc', 'fc', 'clase', 'termino', 'nombre', 'nombre_completo',
+                                    'nombre_regional', 'cali_repr', 'carta', 'cve_edo', 'nom_edo', 'cve_mun', 'nom_mun',
+                                    'inegi_place_name_shape'], {'identifica'}),
+    }
+    writers, written, counts = {}, [], {}
+    for lay, (tbl, cols, keys) in tables.items():
+        out = os.path.join(d, 'ENVMAP_WRITE_%s_%s.sql' % (tbl, rh))
+        writers[lay] = SqlWriter(out, db, tbl, cols, keys=keys, binlog=False)
+        written.append(out)
+        counts[lay] = [0, 0]
+    not_stored, broken = {}, 0
+
+    def subc(rec, v, g, cve):
+        r = {'cve_subc': rec.get(v, 'CVE_SUBCUE', kind='str') or cve, 'cve_rh': rec.get(v, 'CVE_RH', kind='str'),
+             'rh_name': rec.get(v, 'RH', kind='str'), 'cve_cue': rec.get(v, 'CVE_CUE', kind='str'),
+             'basin_name': rec.get(v, 'CUENCA', kind='str'), 'subbasin_name': rec.get(v, 'SUBCUENCA', kind='str'),
+             'area_km2': rec.get(v, 'AREA_KM2', kind='float'), 'perimeter_km': rec.get(v, 'PERIMETRO', kind='float'),
+             'basin_type': rec.get(v, 'TIPO', kind='str'), 'total_outlets': rec.get(v, 'TOT_DESC', kind='int'),
+             'inegi_subbasin_shape': Raw(geom_sql(g))}
+        rec.get(v, 'ID'), rec.get(v, 'CVE_SUBC')
+        for i in range(1, 5):
+            to = rec.get(v, 'DRENAJE%d' % i, kind='str')
+            r['drain_to_%d' % i] = None if to in (None, '-') else to
+            n = rec.get(v, 'DESCARGA%d' % i, kind='int')
+            r['outlets_%d' % i] = n if r['drain_to_%d' % i] else None
+        return r
+
+    def hl(rec, v, g, cve):
+        nonlocal broken
+        line, cut = single_line(g)
+        broken += cut
+        if line is None or rec.get(v, 'ID', kind='int') is None:
+            return None
+        return {'id': rec.get(v, 'ID', kind='int'), 'cve_subc': rec.get(v, 'CVE_SUBC', kind='str') or cve,
+                'clave50k': rec.get(v, 'CLAVE50K', kind='str'), 'tipo': rec.get(v, 'TIPO', kind='int'),
+                'entidad': rec.get(v, 'ENTIDAD', kind='str'), 'fc': rec.get(v, 'FC', kind='int'),
+                'condicion': rec.get(v, 'CONDICION', kind='str'), 'edicion': rec.get(v, 'EDICION', kind='str'),
+                'fdate': rec.get(v, 'FECHA', kind='date'), 'length_m': rec.get(v, 'LENGTHM', kind='float'),
+                'id_drena': rec.get(v, 'ID_DRENA', kind='int'), 'flow_dir': rec.get(v, 'FLOWDIR', kind='int'),
+                'enabled': rec.get(v, 'ENABLED', kind='int'), 'desc_enabl': rec.get(v, 'DESC_ENABL', kind='str'),
+                'cali_repr': rec.get(v, 'CALI_REPR', kind='int'), 'sequence_id': rec.get(v, 'SEQUENCEID', kind='int'),
+                'stream_order': rec.get(v, 'ORDER_1', kind='int'), 'stream_level': rec.get(v, 'LEVEL_1', kind='int'),
+                'arb_sum_m': rec.get(v, 'ARBSUM_1', kind='float'), 'path_len_m': rec.get(v, 'PATHL_1', kind='float'),
+                'inegi_flowline_shape': Raw(geom_sql(line))}
+
+    def dr(rec, v, g, cve):
+        pt, drena = first_point(g), rec.get(v, 'ID_DRENA', kind='int')
+        if pt is None or drena is None:
+            return None
+        return {'cve_subc': rec.get(v, 'CVE_SUBC', kind='str') or cve, 'id_drena': drena, 'id': rec.get(v, 'ID', kind='int'),
+                'tipo': rec.get(v, 'TIPO', kind='int'), 'condicion': rec.get(v, 'CONDICION', kind='str'),
+                'arb_sum': rec.get(v, 'ARBSUM', kind='float'), 'num_lines': rec.get(v, 'NUM_LIN', kind='int'),
+                'inegi_drain_point_shape': Raw(geom_sql(pt))}
+
+    def ha(rec, v, g, cve):
+        idbd = rec.get(v, 'IDBD', kind='int')
+        if idbd is None:
+            return None
+        return {'cve_subc': cve, 'idbd': idbd, 'fc': rec.get(v, 'FC', kind='int'),
+                'condicion': rec.get(v, 'CONDICION', kind='str'), 'inegi_waterbody_shape': Raw(geom_sql(g))}
+
+    def to(rec, v, g, cve):
+        pt, ident = first_point(g), rec.get(v, 'IDENTIFICA', kind='str')
+        for n in ('JOIN_COUNT', 'LATITUD', 'LONGITUD', 'X_CCL', 'X_UTM', 'Y_CCL', 'Y_UTM', 'GEOMETRIA_', 'COMOD'):
+            rec.get(v, n)
+        if pt is None or ident is None:
+            return None
+        return {'identifica': ident, 'cve_subc': cve, 'fc': rec.get(v, 'FC', kind='str'),
+                'clase': rec.get(v, 'CLASE', kind='str'), 'termino': rec.get(v, 'TERMINO_GE', kind='str'),
+                'nombre': rec.get(v, 'NOMBRE', kind='str'), 'nombre_completo': rec.get(v, 'NOMBRE_COM', kind='str'),
+                'nombre_regional': rec.get(v, 'NOMBRE_REG', kind='str'), 'cali_repr': rec.get(v, 'CALI_REPR', kind='str'),
+                'carta': rec.get(v, 'CARTA', kind='str'), 'cve_edo': rec.get(v, 'CVE_EDO', kind='str'),
+                'nom_edo': rec.get(v, 'NOM_EDOM', kind='str'), 'cve_mun': rec.get(v, 'CVE_MUN', kind='str'),
+                'nom_mun': rec.get(v, 'NOM_MUNM', kind='str'), 'inegi_place_name_shape': Raw(geom_sql(pt))}
+
+    row_of = {'subc': subc, 'hl': hl, 'dr': dr, 'ha': ha, 'to': to}
+    for cve in sorted(subs):
+        for lay in INEGI_LAYERS:
+            path = subs[cve].get(lay)
+            if path is None:
+                continue
+            r = reader(path)
+            rec = Rec([f[0] for f in r.fields[1:]])
+            for v, g in shapes(r):
+                row = None if g is None or g.is_empty else row_of[lay](rec, v, g, cve)
+                if row is None:
+                    counts[lay][1] += 1
+                    continue
+                writers[lay].add(row)
+                counts[lay][0] += 1
+            if rec.unused:
+                not_stored.setdefault(lay, set()).update(rec.unused)
+    for w in writers.values():
+        w.close()
+    print('  %d sub-basins: %s' % (len(subs), ', '.join(sorted(subs))))
+    for lay, (tbl, _, _) in tables.items():
+        n, skipped = counts[lay]
+        print('  %-18s %9d rows%s' % (tbl, n, ('  (%d skipped: no geometry or id)' % skipped) if skipped else ''))
+        if lay in not_stored:
+            print('    fields not stored:', ', '.join(sorted(not_stored[lay])))
+    if broken:
+        print('  %d flow lines in parts that do not join: longest part kept' % broken)
+    return written
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('kind', choices=('vpu', 'wbd', 'hr', 'chn', 'nhn', 'nhd'))
+    ap.add_argument('kind', choices=('vpu', 'wbd', 'hr', 'chn', 'nhn', 'nhd', 'inegi'))
     ap.add_argument('unit', help='VPU (03S), HU2 region (03), HU4 / Alaska HU8 for hr (0420, 19020101), CHN / NHN work unit')
     ap.add_argument('--workdir', default=r'F:\nhdplus')
     ap.add_argument('--download', action='store_true')
@@ -1126,6 +1288,26 @@ def main():
             raise SystemExit('missing %s (use --download)' % gpkg)
         print('NHD HU4 %s from %s' % (hu4, gpkg))
         written += load_nhdh(gpkg, hu4, d, a.db)
+    elif a.kind == 'inegi':
+        m = re.fullmatch(r'(?:RH)?(\d{1,2})', a.unit, re.I)
+        if not m or not 1 <= int(m.group(1)) <= 37:
+            raise SystemExit('inegi unit is a Región Hidrológica, RH01 .. RH37')
+        rh = 'RH%02d' % int(m.group(1))
+        d = os.path.join(a.workdir, 'inegi_' + rh)
+        src = os.path.join(d, 'files')
+        if a.download and not os.path.isdir(src):
+            arc = fetch(INEGI_URL % (INEGI_UPC0 + int(m.group(1))), os.path.join(d, rh + '.zip'))
+            with zipfile.ZipFile(arc) as z:
+                names = [n for n in z.namelist() if n.upper().startswith(rh + '/')]
+                if not names:
+                    raise SystemExit('%s: no %s/ folder inside' % (arc, rh))
+                for n in names:
+                    z.extract(n, src + '.part')
+            os.replace(src + '.part', src)
+        if not os.path.isdir(src):
+            raise SystemExit('missing %s (use --download)' % src)
+        print('INEGI %s from %s' % (rh, src))
+        written += load_inegi(src, rh, d, a.db)
     elif a.kind == 'nhn':
         unit = a.unit.upper()
         if not re.fullmatch(r'\d{2}[A-Z]{2}\d{3}', unit):

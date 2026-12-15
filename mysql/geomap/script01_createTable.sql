@@ -648,3 +648,145 @@ CREATE TABLE nhdh_feature
     SPATIAL INDEX SIDX_nhdh_feature (nhdh_feature_shape),
     CONSTRAINT CK_nhdh_feature_source CHECK (source_layer IN ('point', 'line'))
 ) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ============================================================================================================
+-- Mexico: INEGI Red Hidrográfica escala 1:50 000 edición 2.0 (2010, 2011 build; 2026-12-15). One zip per Región Hidrológica
+--   RH01..RH37 (region_hidrografica/<upc>_s.zip, upc 702825006976 + region - 1); inside, one folder per sub-basin (cve_subc,
+--   e.g. RH32Ba) with layers hl (flow lines), ha (water bodies), dr (drainage points), to (place names), subc (outline).
+--   Geographic GRS80 / ITRF92, stored as SRID 4326 ('axis-order=long-lat'). Codes (fc, tipo, condicion) as published, in
+--   Spanish. Lines carry no names: names are in inegi_place_name. USGS NHDPlus HR already covers the Mexican land that
+--   drains into the US (Rio Grande / Colorado); this covers all of Mexico once more at 1:50 000.
+-- ============================================================================================================
+
+-- ------------------------------------------------------------------------------------------------------------
+-- inegi_subbasin: subc layer, one row per sub-basin. drain_to_n / outlets_n: where its water goes (MAR, another
+--   cve_subc, ...) and how many drainage points go there; basin_type ABIERTA / CERRADA.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE inegi_subbasin
+(
+    cve_subc               VARCHAR(7)    NOT NULL,
+    cve_rh                 VARCHAR(4)    NULL,
+    rh_name                VARCHAR(80)   NULL,
+    cve_cue                CHAR(1)       NULL,
+    basin_name             VARCHAR(80)   NULL,
+    subbasin_name          VARCHAR(80)   NULL,
+    area_km2               DOUBLE        NULL,
+    perimeter_km           DOUBLE        NULL,
+    basin_type             VARCHAR(10)   NULL,
+    drain_to_1             VARCHAR(10)   NULL,
+    outlets_1              INT           NULL,
+    drain_to_2             VARCHAR(10)   NULL,
+    outlets_2              INT           NULL,
+    drain_to_3             VARCHAR(10)   NULL,
+    outlets_3              INT           NULL,
+    drain_to_4             VARCHAR(10)   NULL,
+    outlets_4              INT           NULL,
+    total_outlets          INT           NULL,
+    inegi_subbasin_shape   GEOMETRY      NOT NULL SRID 4326,
+    inegi_subbasin_stamp   DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_inegi_subbasin PRIMARY KEY (cve_subc),
+    KEY IX_inegi_subbasin_rh (cve_rh),
+    SPATIAL INDEX SIDX_inegi_subbasin (inegi_subbasin_shape)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- inegi_flowline: hl layer. id unique nationally. tipo 101 corriente de agua / 102 canal / 103 linea central (virtual
+--   flow through a water body); condicion PERENNE / INTERMITENTE / FLUJO VIRTUAL / EN OPERACION. Lines are digitised
+--   downstream: a line's end point is the start point of the next one (inegi_flowline_start, indexed). id_drena: the
+--   drainage point (inegi_drain_point) the line drains to. stream_order (Strahler), stream_level, arb_sum_m and
+--   path_len_m are INEGI's network attributes (ORDER_1, LEVEL_1, ARBSUM_1, PATHL_1; -1 = not in the network).
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE inegi_flowline
+(
+    id                     BIGINT        NOT NULL,
+    cve_subc               VARCHAR(7)    NOT NULL,
+    clave50k               VARCHAR(10)   NULL,
+    tipo                   SMALLINT      NULL,
+    entidad                VARCHAR(30)   NULL,
+    fc                     INT           NULL,
+    condicion              VARCHAR(20)   NULL,
+    edicion                CHAR(1)       NULL,
+    fdate                  DATE          NULL,
+    length_m               DOUBLE        NULL,
+    id_drena               INT           NULL,
+    flow_dir               TINYINT       NULL,
+    enabled                TINYINT       NULL,
+    desc_enabl             VARCHAR(4)    NULL,
+    cali_repr              TINYINT       NULL,
+    sequence_id            BIGINT        NULL,
+    stream_order           SMALLINT      NULL,
+    stream_level           SMALLINT      NULL,
+    arb_sum_m              DOUBLE        NULL,
+    path_len_m             DOUBLE        NULL,
+    inegi_flowline_shape   LINESTRING    NOT NULL SRID 4326,
+    inegi_flowline_start   POINT         GENERATED ALWAYS AS (ST_StartPoint(inegi_flowline_shape)) STORED NOT NULL SRID 4326,
+    inegi_flowline_stamp   DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_inegi_flowline PRIMARY KEY (id),
+    KEY IX_inegi_flowline_drena (cve_subc, id_drena),
+    SPATIAL INDEX SIDX_inegi_flowline (inegi_flowline_shape),
+    SPATIAL INDEX SIDX_inegi_flowline_start (inegi_flowline_start)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- inegi_drain_point: dr layer, one point per drainage group of a sub-basin (outlet to the sea, a sink, the next
+--   sub-basin, ...). condicion says which; arb_sum: metres of lines above it; num_lines: lines that drain to it.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE inegi_drain_point
+(
+    cve_subc                  VARCHAR(7)    NOT NULL,
+    id_drena                  INT           NOT NULL,
+    id                        BIGINT        NULL,
+    tipo                      SMALLINT      NULL,
+    condicion                 VARCHAR(40)   NULL,
+    arb_sum                   DOUBLE        NULL,
+    num_lines                 INT           NULL,
+    inegi_drain_point_shape   POINT         NOT NULL SRID 4326,
+    inegi_drain_point_stamp   DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_inegi_drain_point PRIMARY KEY (cve_subc, id_drena),
+    SPATIAL INDEX SIDX_inegi_drain_point (inegi_drain_point_shape)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- inegi_waterbody: ha layer. idbd is not unique across sub-basins (a lake cut by a sub-basin line is in both files),
+--   so the key is (cve_subc, idbd). condicion CUERPO DE AGUA PERENNE / INTERMITENTE, ...
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE inegi_waterbody
+(
+    cve_subc                VARCHAR(7)    NOT NULL,
+    idbd                    BIGINT        NOT NULL,
+    fc                      INT           NULL,
+    condicion               VARCHAR(40)   NULL,
+    inegi_waterbody_shape   GEOMETRY      NOT NULL SRID 4326,
+    inegi_waterbody_stamp   DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_inegi_waterbody PRIMARY KEY (cve_subc, idbd),
+    KEY IX_inegi_waterbody_idbd (idbd),
+    SPATIAL INDEX SIDX_inegi_waterbody (inegi_waterbody_shape)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- inegi_place_name: to layer (toponimia): named rivers, lakes, cenotes, springs, canals, ... as points. termino:
+--   TERMINO_GE (RÍO, LAGUNA, CENOTE, ...); nombre / nombre_completo as published, accents kept.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE inegi_place_name
+(
+    identifica               VARCHAR(40)   NOT NULL,
+    cve_subc                 VARCHAR(7)    NOT NULL,
+    fc                       VARCHAR(40)   NULL,
+    clase                    VARCHAR(60)   NULL,
+    termino                  VARCHAR(60)   NULL,
+    nombre                   VARCHAR(120)  NULL,
+    nombre_completo          VARCHAR(254)  NULL,
+    nombre_regional          VARCHAR(60)   NULL,
+    cali_repr                VARCHAR(20)   NULL,
+    carta                    VARCHAR(15)   NULL,
+    cve_edo                  CHAR(2)       NULL,
+    nom_edo                  VARCHAR(60)   NULL,
+    cve_mun                  VARCHAR(5)    NULL,
+    nom_mun                  VARCHAR(60)   NULL,
+    inegi_place_name_shape   POINT         NOT NULL SRID 4326,
+    inegi_place_name_stamp   DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_inegi_place_name PRIMARY KEY (identifica),
+    KEY IX_inegi_place_name_name (nombre),
+    KEY IX_inegi_place_name_subc (cve_subc, termino),
+    SPATIAL INDEX SIDX_inegi_place_name (inegi_place_name_shape)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
