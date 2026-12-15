@@ -541,3 +541,110 @@ CREATE TABLE nhn_obstacle
     CONSTRAINT CK_nhn_obstacle_source CHECK (source_layer IN ('obstacle', 'manmade')),
     CONSTRAINT CK_nhn_obstacle_dim CHECK (geom_dim IN (0, 1, 2))
 ) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ============================================================================================================
+-- Plain NHD High Resolution (USGS National Hydrography Dataset, not NHDPlus; 2026-12-14). geomap only: used for Alaska,
+--   where NHDPlus HR exists only for 28 HU8 units (nhd_* rows with vpu_id = the HU8) and the NHD files carry no VAA
+--   values. Loaded per HU4 (NHD_H_<HU4>_HU4_GPKG.zip; Alaska = 1901-1903, 1905-1909). Ids are NHD permanent
+--   identifiers as published (numeric text or a braced GUID, up to 38 characters). hu4: the file a row came from, so
+--   one HU4 reloads on its own. hu8 (generated from reach_code): lets a reader prefer the NHDPlus HR rows where both
+--   exist. Codes as in nhd_flowline (ftype / fcode, flow_dir 1 = with digitized). Shapes 2-D SRID 4326.
+-- ============================================================================================================
+
+-- ------------------------------------------------------------------------------------------------------------
+-- nhdh_flowline: NHDFlowline. wb_area_permanent_identifier: the NHDWaterbody / NHDArea (nhdh_waterbody) the reach runs
+--   through. main_path / in_network: NHD flags.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE nhdh_flowline
+(
+    permanent_identifier          VARCHAR(40)   NOT NULL,
+    hu4                           CHAR(4)       NOT NULL,
+    reach_code                    CHAR(14)      NULL,
+    hu8                           CHAR(8)       GENERATED ALWAYS AS (LEFT(reach_code, 8)) STORED,
+    fdate                         DATE          NULL,
+    resolution                    TINYINT       NULL,
+    gnis_id                       VARCHAR(10)   NULL,
+    gnis_name                     VARCHAR(120)  NULL,
+    length_km                     DOUBLE        NULL,
+    flow_dir                      TINYINT       NULL,
+    wb_area_permanent_identifier  VARCHAR(40)   NULL,
+    ftype                         SMALLINT      NULL,
+    fcode                         INT           NULL,
+    main_path                     TINYINT       NULL,
+    in_network                    TINYINT       NULL,
+    enabled                       TINYINT       NULL,
+    nhdh_flowline_shape           GEOMETRY      NOT NULL SRID 4326,
+    nhdh_flowline_stamp           DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_nhdh_flowline PRIMARY KEY (permanent_identifier),
+    KEY IX_nhdh_flowline_hu (hu4, hu8),
+    KEY IX_nhdh_flowline_reach (reach_code),
+    KEY IX_nhdh_flowline_wb (wb_area_permanent_identifier),
+    KEY IX_nhdh_flowline_gnis (gnis_id),
+    SPATIAL INDEX SIDX_nhdh_flowline (nhdh_flowline_shape)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- nhdh_flow: NHDFlow, one row per link from a flowline to the next. direction: 709 In (a real link), 712
+--   NetworkStart, 713 NetworkEnd (the far end is then a network-edge id, not a flowline). delta_level: NHD level step.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE nhdh_flow
+(
+    from_permanent_identifier     VARCHAR(40)   NOT NULL,
+    to_permanent_identifier       VARCHAR(40)   NOT NULL,
+    hu4                           CHAR(4)       NOT NULL,
+    direction                     SMALLINT      NULL,
+    delta_level                   SMALLINT      NULL,
+    nhdh_flow_stamp               DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_nhdh_flow PRIMARY KEY (from_permanent_identifier, to_permanent_identifier),
+    KEY IX_nhdh_flow_to (to_permanent_identifier),
+    KEY IX_nhdh_flow_hu4 (hu4)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- nhdh_waterbody: NHDWaterbody (source_layer 'waterbody': lakes, reservoirs, swamps, ...) and NHDArea ('area': wide
+--   rivers, complex channels, rapids areas, ...). elevation in metres where published.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE nhdh_waterbody
+(
+    permanent_identifier          VARCHAR(40)   NOT NULL,
+    source_layer                  VARCHAR(10)   NOT NULL,
+    hu4                           CHAR(4)       NOT NULL,
+    reach_code                    CHAR(14)      NULL,
+    fdate                         DATE          NULL,
+    gnis_id                       VARCHAR(10)   NULL,
+    gnis_name                     VARCHAR(120)  NULL,
+    area_sq_km                    DOUBLE        NULL,
+    elevation                     DOUBLE        NULL,
+    ftype                         SMALLINT      NULL,
+    fcode                         INT           NULL,
+    nhdh_waterbody_shape          GEOMETRY      NOT NULL SRID 4326,
+    nhdh_waterbody_stamp          DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_nhdh_waterbody PRIMARY KEY (permanent_identifier),
+    KEY IX_nhdh_waterbody_hu4 (hu4, source_layer, ftype),
+    KEY IX_nhdh_waterbody_gnis (gnis_id),
+    SPATIAL INDEX SIDX_nhdh_waterbody (nhdh_waterbody_shape),
+    CONSTRAINT CK_nhdh_waterbody_source CHECK (source_layer IN ('waterbody', 'area'))
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- nhdh_feature: NHDPoint ('point') and NHDLine ('line'): dams / weirs (343), rapids (431), rocks (441), waterfalls
+--   (487), gauges (367), levees (568), ...
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE nhdh_feature
+(
+    permanent_identifier          VARCHAR(40)   NOT NULL,
+    source_layer                  VARCHAR(10)   NOT NULL,
+    hu4                           CHAR(4)       NOT NULL,
+    reach_code                    CHAR(14)      NULL,
+    fdate                         DATE          NULL,
+    gnis_id                       VARCHAR(10)   NULL,
+    gnis_name                     VARCHAR(120)  NULL,
+    ftype                         SMALLINT      NULL,
+    fcode                         INT           NULL,
+    nhdh_feature_shape            GEOMETRY      NOT NULL SRID 4326,
+    nhdh_feature_stamp            DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_nhdh_feature PRIMARY KEY (permanent_identifier),
+    KEY IX_nhdh_feature_hu4 (hu4, source_layer, ftype),
+    SPATIAL INDEX SIDX_nhdh_feature (nhdh_feature_shape),
+    CONSTRAINT CK_nhdh_feature_source CHECK (source_layer IN ('point', 'line'))
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;

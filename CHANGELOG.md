@@ -2,6 +2,23 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-14: **geomap: plain NHD High Resolution tables `nhdh_*` for Alaska + loader `nhdplus_load.py nhd <HU4>`.**
+  Alaska has NHDPlus HR only for 28 HU8 units, so the whole state's plain USGS NHD (8 HU4 GeoPackages, 1901-1903 and
+  1905-1909 (WBD has no 1904), 5.8 GB, Dec 2023 / Jan 2024) goes to `nhdh_flowline`, `nhdh_flow` (NHDFlow links;
+  direction 709 In, 712 NetworkStart, 713 NetworkEnd), `nhdh_waterbody` (NHDWaterbody + NHDArea), `nhdh_feature`
+  (NHDPoint + NHDLine: dams, rapids, rocks, waterfalls, gauges). Keyed by NHD permanent identifier (numeric text or
+  braced GUID); `hu8` generated from the reach code. Alaska's NHDFlowlineVAA has no values and is not read. Test first:
+  unit_test@GeomapNhdh.sql (5) failed without the tables; all 22 geomap tests pass. 1907 checked in a throwaway database:
+  151,091 flowlines, 198,016 links (149,743 of 149,751 In links reach flowlines at both ends), 23,871 waterbodies /
+  areas, 301 points / lines (12 dams, 14 waterfalls); 1907 includes the Canadian Yukon headwaters. Tables created live
+  in geomap (binlog off) and the 8 units loaded the same day.
+
+- 2026-12-14: **nhdplus_load.py hr: Alaska HU8 units.** USGS publishes Alaska's NHDPlus HR per HU8
+  (`NHDPLUS_H_<HU8>_HU8_GPKG.zip`: 28 units, 5.3 GB, Cook Inlet 1902 and parts of 1905-1908; the rest of Alaska has
+  no NHDPlus HR), which the HU4-only national run skipped. `hr` now takes an 8-digit region-19 unit (vpu_id = the HU8).
+  NHN does not cover Alaska. 19020800 checked in a throwaway database (355 flowlines, 320 catchments / VAA, 454 of 460
+  links reach flowlines of the unit); the 28 units were loaded into geomap (binlog off) the same day.
+
 - 2026-12-14: **geomap: National Hydro Network tables `nhn_*` + loader `nhdplus_load.py nhn <unit>`.** Canada outside
   the CHN: NRCan GeoBase NHN per work unit (1,501 units, 52.7 GB of shapefiles, mostly 2019-2020): `nhn_work_unit`,
   `nhn_flow` (network linear flow, from / to junction), `nhn_junction`, `nhn_waterbody` (lake / river CGNDB ids),
