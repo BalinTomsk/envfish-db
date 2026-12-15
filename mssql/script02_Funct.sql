@@ -3309,19 +3309,28 @@ GO
 /* 
  select * from dbo.fn_GetAllLakeZones( '0c369d7b-849c-20c3-6274-0fd28a9dbbf4' )
  select * FROM dbo.fn_ViewTributary('0c369d7b-849c-20c3-6274-0fd28a9dbbf4', 0)
- River may flow throw several fishing zones
+ River may flow throw several fishing zones: the zones of the water body's own source and mouth
+ (Tributaries side 16/32 of this water body -- what /add-zone and set_water_body_zone write; fn_ViewTributary
+ leaves the water body itself out, so before 2026-12-15 these were missing) plus the source/mouth zones of the
+ water bodies linked to it (fn_ViewTributary).
+ A zone number belongs to one province/state (Ontario FMZ 10 is not Quebec zone 10), so each zone comes with
+ the country and state of the end it was read from; a regulation applies only when zone_id AND state match.
+ Callers: fn_GetLakeRegulations, fn_lake_regulation_editor_rules, fn_lake_regulation_view_rules,
+ fishfind-frontend Resources/wfRiverViewRegulations.aspx.cs (zone badge).
  */
 CREATE FUNCTION dbo.fn_GetAllLakeZones( @lakeId uniqueidentifier )
-  RETURNS TABLE 
+  RETURNS TABLE
 WITH SCHEMABINDING
 AS
 RETURN
-    WITH cte ( zone_id ) AS
+    WITH cte ( zone_id, country, state ) AS
     (
-        SELECT source_zone FROM dbo.fn_ViewTributary(@lakeId, 0, 256)
+        SELECT zone, Country, State FROM dbo.Tributaries WHERE Main_Lake_id = @lakeId AND side IN (16, 32)
         UNION
-        SELECT mouth_zone FROM dbo.fn_ViewTributary(@lakeId, 0, 256)
-    )SELECT DISTINCT zone_id FROM cte WHERE zone_id IS NOT NULL
+        SELECT source_zone, source_country, source_state FROM dbo.fn_ViewTributary(@lakeId, 0, 256)
+        UNION
+        SELECT mouth_zone, mouth_country, mouth_state FROM dbo.fn_ViewTributary(@lakeId, 0, 256)
+    )SELECT DISTINCT zone_id, country, CAST(state AS char(2)) AS state FROM cte WHERE zone_id IS NOT NULL
 GO
 --------------------------------------------------------------------------------------------------------------------------------------------------
 --------------------------------------------------------------------------------------------------------------------------------------------------
@@ -3336,7 +3345,7 @@ GO
    subject = (fish_id, regulations_part, resident_type)
    1) Collect candidates at 3 levels:
         level 1  lake-specific  (Lake_id = @lake_id)
-        level 2  zone-wide      (Lake_id NULL, zone in the lake's zones) -- fish rules gated by lake_fish
+        level 2  zone-wide      (Lake_id NULL, zone + state in the lake's zones) -- fish rules gated by lake_fish
         level 3  state fallback (Lake_id NULL, zone_id NULL, state in the lake's states)
    2) Specificity: per subject keep the most specific level present (lake < zone < state).
    3) Year version: per subject keep only the newest reg_year (older years stay in the table
@@ -3365,8 +3374,9 @@ RETURN
              , r.possession_sport, r.possession_consr, r.min_length_cm, r.slot_min_cm, r.slot_max_cm
              , r.slot_over_limit, r.method_flags, r.resident_type, r.regulations_code, r.regulations_link, r.regulations_stamp, r.regulations_text
             FROM dbo.regulations r
-            JOIN dbo.fn_GetAllLakeZones( @lake_id ) z ON r.zone_id = z.zone_id
-            WHERE r.Lake_id IS NULL
+            -- zone numbers are per province/state: the zone AND its state must both match
+            WHERE EXISTS ( SELECT 1 FROM dbo.fn_GetAllLakeZones( @lake_id ) z WHERE z.zone_id = r.zone_id AND z.state = r.state )
+              AND r.Lake_id IS NULL
               AND ( r.fish_id IS NULL
                     OR EXISTS ( SELECT 1 FROM dbo.lake_fish lf WHERE lf.lake_Id = @lake_id AND lf.fish_Id = r.fish_id ) )
         UNION ALL
@@ -6986,23 +6996,99 @@ GO
 IF OBJECT_ID(N'dbo.fn_regulation_editor_fish') IS NOT NULL
     DROP FUNCTION dbo.fn_regulation_editor_fish
 GO
+-- @zone=1: species of every water body whose source or mouth lies in one of this water body's source/mouth
+-- zones of the SAME province/state (zone numbers repeat across provinces). Also called by
+-- fishfind-frontend Editor/LakeRegulation.aspx.cs LoadZoneFishIds.
 CREATE FUNCTION dbo.fn_regulation_editor_fish(@lake uniqueidentifier, @zone bit)
 RETURNS TABLE
 AS RETURN
-(
+    WITH z (zone, state) AS
+    (
+        SELECT source_zone, source_state FROM dbo.vw_lake WHERE lake_id=@lake AND source_zone IS NOT NULL
+        UNION
+        SELECT mouth_zone, mouth_state FROM dbo.vw_lake WHERE lake_id=@lake AND mouth_zone IS NOT NULL
+    )
     SELECT DISTINCT p.fish_id
     FROM dbo.lake_fish p
     WHERE (@zone=0 AND p.lake_id=@lake)
        OR (@zone=1 AND EXISTS
-          (SELECT 1 FROM dbo.vw_lake v
-           WHERE v.lake_id=p.lake_id
-             AND (v.source_zone IN
-                    (SELECT source_zone FROM dbo.vw_lake WHERE lake_id=@lake
-                     UNION SELECT mouth_zone FROM dbo.vw_lake WHERE lake_id=@lake)
-                  OR v.mouth_zone IN
-                    (SELECT source_zone FROM dbo.vw_lake WHERE lake_id=@lake
-                     UNION SELECT mouth_zone FROM dbo.vw_lake WHERE lake_id=@lake))))
-)
+          (SELECT 1 FROM dbo.vw_lake v JOIN z
+               ON (v.source_zone=z.zone AND v.source_state=z.state)
+               OR (v.mouth_zone=z.zone AND v.mouth_state=z.state)
+           WHERE v.lake_id=p.lake_id))
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
+-- fn_lake_regulation_editor_rules : every rule the regulation editor lists for a water body --
+--   its own rules (Lake_id = @lake),
+--   zone rules of its zones: the source/mouth zones (fn_GetAllLakeZones), the zones stored on Tributaries rows of
+--   this water body, and @extra_zone (the zone a rule was just saved for, in this water body's province) --
+--   a zone rule matches only when the zone number AND the province/state match,
+--   province/state-wide rules of its source province/state; none when it has no province/state.
+-- Historical years are included; the editor greys superseded ones. fish_name is NULL for a rule with no species.
+-- Callers: sp_lake_regulation_editor_load (FishFind.Web NativeLakeRegulationEditorRepository),
+--   FishFind.Web Features/Water/LakeRegulationEditor.cs, fishfind-frontend Editor/LakeRegulation.aspx.cs LoadRegList.
+IF OBJECT_ID(N'dbo.fn_lake_regulation_editor_rules') IS NOT NULL
+    DROP FUNCTION dbo.fn_lake_regulation_editor_rules
+GO
+CREATE FUNCTION dbo.fn_lake_regulation_editor_rules(@lake uniqueidentifier, @extra_zone int)
+RETURNS TABLE
+AS RETURN
+    WITH st (state) AS
+    (
+        SELECT TOP 1 CAST(NULLIF(source_state,'') AS char(2)) FROM dbo.vw_lake WHERE lake_id=@lake
+    ),
+    zones (zone_id, state) AS
+    (
+        SELECT zone_id, state FROM dbo.fn_GetAllLakeZones(@lake)
+        UNION
+        SELECT zone, State FROM dbo.Tributaries WHERE lake_id=@lake AND zone IS NOT NULL
+        UNION
+        SELECT @extra_zone, state FROM st WHERE @extra_zone IS NOT NULL
+    )
+    SELECT r.id, r.country, r.state, r.zone_id, r.Lake_id, r.fish_id, f.fish_name, r.reg_year, r.regulations_part
+         , r.resident_type, r.regulations_date_start, r.regulations_start, r.regulations_date_end, r.regulations_end
+         , r.day_flags, r.regulations_sport, r.regulations_consr, r.possession_sport, r.possession_consr
+         , r.min_length_cm, r.slot_min_cm, r.slot_max_cm, r.slot_over_limit, r.method_flags, r.regulations_code
+         , r.regulations_link, r.regulations_text
+    FROM dbo.regulations r
+    LEFT JOIN dbo.fish f ON f.fish_id=r.fish_id
+    WHERE r.Lake_id=@lake
+       OR (r.Lake_id IS NULL AND r.zone_id IS NOT NULL
+           AND EXISTS (SELECT 1 FROM zones z WHERE z.zone_id=r.zone_id AND z.state=r.state))
+       OR (r.Lake_id IS NULL AND r.zone_id IS NULL AND r.state=(SELECT state FROM st))
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
+-- fn_lake_regulation_view_rules : the rules the public regulation pages show for a water body --
+--   its own rules,
+--   zone rules of its source/mouth zones (fn_GetAllLakeZones; zone number AND province/state must match),
+--   province/state-wide rules of its source province/state (none when it has none),
+--   where zone and province rules about a species show only if that species is on this water body (lake_fish).
+-- All years are returned; the pages keep the newest year per rule.
+-- Callers: fishfind-frontend Resources/wfRiverViewRegulations.aspx.cs LoadRegulations,
+--   Resources/ResDbLayer.cs HasRegulations, FishFind.Web Features/Water/WaterRepository.cs.
+IF OBJECT_ID(N'dbo.fn_lake_regulation_view_rules') IS NOT NULL
+    DROP FUNCTION dbo.fn_lake_regulation_view_rules
+GO
+CREATE FUNCTION dbo.fn_lake_regulation_view_rules(@lake uniqueidentifier)
+RETURNS TABLE
+AS RETURN
+    WITH st (state) AS
+    (
+        SELECT TOP 1 CAST(NULLIF(source_state,'') AS char(2)) FROM dbo.vw_lake WHERE lake_id=@lake
+    )
+    SELECT r.id, r.country, r.state, r.zone_id, r.Lake_id, r.fish_id, f.fish_name, r.reg_year, r.regulations_part
+         , r.resident_type, r.regulations_date_start, r.regulations_start, r.regulations_date_end, r.regulations_end
+         , r.day_flags, r.regulations_sport, r.regulations_consr, r.possession_sport, r.possession_consr
+         , r.min_length_cm, r.slot_min_cm, r.slot_max_cm, r.slot_over_limit, r.method_flags, r.regulations_code
+         , r.regulations_link, r.regulations_text
+    FROM dbo.regulations r
+    LEFT JOIN dbo.fish f ON f.fish_id=r.fish_id
+    WHERE r.Lake_id=@lake
+       OR (r.Lake_id IS NULL
+           AND (r.fish_id IS NULL OR EXISTS (SELECT 1 FROM dbo.lake_fish lf WHERE lf.lake_id=@lake AND lf.fish_id=r.fish_id))
+           AND (   (r.zone_id IS NOT NULL
+                    AND EXISTS (SELECT 1 FROM dbo.fn_GetAllLakeZones(@lake) z WHERE z.zone_id=r.zone_id AND z.state=r.state))
+                OR (r.zone_id IS NULL AND r.state=(SELECT state FROM st))))
 GO
 
 SET QUOTED_IDENTIFIER ON

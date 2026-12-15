@@ -2278,6 +2278,10 @@ GO
 --   existing row: country/state/year/scope identify WHICH row, and every other field it supports is
 --   replaced outright on that row (mirrors BindRegParams, which always writes every field from the form).
 --
+--   country: as sent; when omitted, the water body's own source country for a lakeId rule, else CA.
+--   A zoneId rule must carry its state: zone numbers repeat across provinces/states
+--   (error 'zoneId requires state', nothing written).
+--
 --   Note: dbo.TR_regulations (FOR INSERT) auto-adds the row to lake_fish when a NEW water-body rule
 --   also carries a fishId and that pairing isn't already there -- same as it does for a row inserted
 --   by the ASPX page. A caller that expects PATCH /api/v1/river/fish/{guid}'s inserted/updated/skipped
@@ -2314,7 +2318,8 @@ BEGIN TRY
         RETURN;
     END
 
-    DECLARE @country char(2)   = ISNULL(JSON_VALUE(@body, '$.country'), N'CA');
+    -- country: as sent; else (below) the water body's own country; else the legacy default CA
+    DECLARE @country char(2)   = JSON_VALUE(@body, '$.country');
     DECLARE @state char(2)     = JSON_VALUE(@body, '$.state');
     DECLARE @year  smallint    = CASE WHEN @editor=1 THEN CONVERT(smallint, JSON_VALUE(@body, '$.year')) ELSE TRY_CONVERT(smallint, JSON_VALUE(@body, '$.year')) END;
     IF @year IS NULL
@@ -2341,6 +2346,17 @@ BEGIN TRY
                 FOR JSON PATH, WITHOUT_ARRAY_WRAPPER) AS results;
         RETURN;
     END
+    -- zone numbers are per province/state (Ontario FMZ 10 is not Quebec zone 10): a zone rule needs its state
+    IF @zone IS NOT NULL AND @state IS NULL
+    BEGIN
+        SELECT (SELECT CAST(NULL AS int) AS id, CAST(NULL AS varchar(20)) AS action,
+                       N'zoneId requires state' AS [error]
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER) AS results;
+        RETURN;
+    END
+    IF @country IS NULL AND @lake IS NOT NULL
+        SELECT TOP 1 @country = NULLIF(source_country, '') FROM dbo.vw_lake WHERE lake_id = @lake;
+    SET @country = ISNULL(@country, 'CA');
 
     DECLARE @fish uniqueidentifier = TRY_CONVERT(uniqueidentifier, JSON_VALUE(@body, '$.fishId'));
     IF @fish IS NOT NULL AND NOT EXISTS (SELECT 1 FROM dbo.fish WHERE fish_id = @fish)
@@ -2443,12 +2459,12 @@ AS
 BEGIN
     SET NOCOUNT ON;
     INSERT dbo.regulations
-      (state,zone_id,Lake_id,fish_id,chain,reg_year,regulations_part,resident_type,
+      (country,state,zone_id,Lake_id,fish_id,chain,reg_year,regulations_part,resident_type,
        regulations_date_start,regulations_start,regulations_date_end,regulations_end,day_flags,
        regulations_sport,regulations_consr,possession_sport,possession_consr,
        min_length_cm,slot_min_cm,slot_max_cm,slot_over_limit,method_flags,
        regulations_code,regulations_link,regulations_text)
-    SELECT s.state,s.zone_id,@target,s.fish_id,s.chain,s.reg_year,s.regulations_part,s.resident_type,
+    SELECT s.country,s.state,s.zone_id,@target,s.fish_id,s.chain,s.reg_year,s.regulations_part,s.resident_type,
        s.regulations_date_start,s.regulations_start,s.regulations_date_end,s.regulations_end,s.day_flags,
        s.regulations_sport,s.regulations_consr,s.possession_sport,s.possession_consr,
        s.min_length_cm,s.slot_min_cm,s.slot_max_cm,s.slot_over_limit,s.method_flags,
@@ -2493,25 +2509,20 @@ CREATE PROCEDURE dbo.sp_lake_regulation_editor_load @lake uniqueidentifier, @ext
 AS
 BEGIN
     SET NOCOUNT ON;
-    DECLARE @state char(2);
-    SELECT TOP 1 @state=ISNULL(NULLIF(source_state,''),'ON') FROM dbo.vw_lake WHERE lake_id=@lake;
-    SELECT TOP 1 lake_name,ISNULL(NULLIF(source_state,''),'ON') AS state FROM dbo.vw_lake WHERE lake_id=@lake;
+    -- header: state is NULL when the water body has no source province/state (no 'ON' fallback);
+    -- country (3rd column) is the water body's source country, NULL when unknown.
+    SELECT TOP 1 lake_name,CAST(NULLIF(source_state,'') AS char(2)) AS state,
+        NULLIF(source_country,'') AS country FROM dbo.vw_lake WHERE lake_id=@lake;
     SELECT fish_id,fish_name FROM dbo.fish ORDER BY fish_name;
     SELECT fish_id FROM dbo.fn_regulation_editor_fish(@lake,0);
     SELECT fish_id FROM dbo.fn_regulation_editor_fish(@lake,1);
-    SELECT r.id,r.zone_id,r.Lake_id,r.fish_id,ISNULL(f.fish_name,'') AS fish_name,
+    SELECT r.id,r.zone_id,r.Lake_id,r.fish_id,ISNULL(r.fish_name,'') AS fish_name,
         r.reg_year,r.regulations_part,r.resident_type,r.regulations_date_start,r.regulations_start,
         r.regulations_date_end,r.regulations_end,r.day_flags,r.regulations_sport,r.regulations_consr,
         r.possession_sport,r.possession_consr,r.min_length_cm,r.slot_min_cm,r.slot_max_cm,
         r.slot_over_limit,r.method_flags,r.regulations_code,r.regulations_link,r.regulations_text
-    FROM dbo.regulations r LEFT JOIN dbo.fish f ON f.fish_id=r.fish_id
-    WHERE r.Lake_id=@lake
-       OR (r.Lake_id IS NULL AND r.zone_id IS NOT NULL
-           AND (r.zone_id IN(SELECT zone_id FROM dbo.fn_GetAllLakeZones(@lake))
-                OR r.zone_id IN(SELECT zone FROM dbo.Tributaries WHERE lake_id=@lake AND zone IS NOT NULL)
-                OR r.zone_id=@extra_zone))
-       OR (r.Lake_id IS NULL AND r.zone_id IS NULL AND r.state=@state)
-    ORDER BY r.reg_year DESC,f.fish_name;
+    FROM dbo.fn_lake_regulation_editor_rules(@lake,@extra_zone) r
+    ORDER BY r.reg_year DESC,r.fish_name;
 END
 GO
 IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_del_river' AND type = 'P')
