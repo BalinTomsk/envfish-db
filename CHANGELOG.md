@@ -2,6 +2,26 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+## 2026-12-15 — regulation zones scoped to their province/state; country on new rules
+
+A zone number belongs to one province/state, but zone rules matched on `zone_id` alone, so a rule for zone N of one
+province reached water bodies in zone N of another. Now every reader matches zone_id AND state:
+`fn_GetAllLakeZones` returns (zone_id, country, state) and also reads the water body's own source/mouth (side 16/32;
+before, only linked water bodies were read); `fn_GetLakeRegulations`, `fn_regulation_editor_fish` use it. New
+`fn_lake_regulation_editor_rules(@lake, @extra_zone)` (editor grid: legacy `Editor/LakeRegulation.aspx`, Core
+`LakeRegulationEditor` / `sp_lake_regulation_editor_load`) and `fn_lake_regulation_view_rules(@lake)` (public tab:
+`Resources/wfRiverViewRegulations.aspx`, `ResDbLayer.HasRegulations`, Core `WaterRepository`). No `'ON'` fallback any
+more: a water body without a source state gets no zone or province rules. `sp_regulation_upsert`: a new row without
+country takes the water body's source country (was always CA); a zoneId without state is refused.
+`sp_regulation_clone` copies `country`. Tests: `unit_test@RegulationZoneScope.sql` (9, failed first, pass now);
+RegulationEditor TEST 7 fixture gets a state. Full run: 700 PASS, the same 15 old failures. Applied to CTRL envionx 2026-12-15
+(one transaction, 8 objects; CTRL also lacked the 2026-11-30 editor contracts, so `fn_regulation_editor_fish`,
+`sp_regulation_clone`, `sp_lake_regulation_editor_load` and the unchanged `sp_regulation_delete` were created there;
+`sp_regulation_upsert` there was the older docapi version). On CTRL a Manitoba lake no longer gets an Ontario zone-4
+rule; on 300 sampled lakes the public set is unchanged for 297, and the 3 that differ lost a rule from another
+province's zone or gained their own province's. FishFind.Checks with FISHFIND_LOCAL_REGULATION_TESTS=1: 1,125 pass.
+Not applied to production.
+
 ## 2026-12-08 — staged native portal footer counter
 
 Added read-only fn_portal_footer_counter for FishFind.PortalServices.SqlPortalFooterCounter.ReadAsync, preserving original raw text and empty missing/null behavior. Five failing-first/local rollback tests pass. User authorized versioned source/local testing only; no production changes. See mssql/PORTAL_FOOTER_CONTRACT.md.

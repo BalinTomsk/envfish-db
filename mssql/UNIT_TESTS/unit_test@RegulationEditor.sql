@@ -158,8 +158,9 @@ SET NOCOUNT ON;
 DECLARE @lake uniqueidentifier=NEWID(),@other uniqueidentifier=NEWID();
 DECLARE @fish uniqueidentifier=(SELECT TOP 1 fish_id FROM dbo.fish ORDER BY fish_id);
 INSERT dbo.lake(lake_id,locType,lake_name) VALUES(@lake,1,N'ut-reg-zones'),(@other,1,N'ut-reg-cross-zone');
-UPDATE dbo.Tributaries SET zone=CASE WHEN side=16 THEN 990001 ELSE 990002 END WHERE Main_Lake_id=@lake AND side IN(16,32);
-UPDATE dbo.Tributaries SET zone=990002 WHERE Main_Lake_id=@other AND side=16;
+-- zones are per province/state, so both water bodies sit in the same province X1
+UPDATE dbo.Tributaries SET State='X1', zone=CASE WHEN side=16 THEN 990001 ELSE 990002 END WHERE Main_Lake_id=@lake AND side IN(16,32);
+UPDATE dbo.Tributaries SET State='X1', zone=990002 WHERE Main_Lake_id=@other AND side=16;
 INSERT dbo.lake_fish(lake_id,fish_id,created,probability) VALUES(@other,@fish,GETUTCDATE(),0);
 EXEC sys.sp_executesql N'IF EXISTS(SELECT 1 FROM dbo.fn_regulation_editor_fish(@lake,1) WHERE fish_id=@fish) AND NOT EXISTS(SELECT 1 FROM dbo.fn_regulation_editor_fish(@lake,0) WHERE fish_id=@fish) SET @pass=1;',
 N'@lake uniqueidentifier,@fish uniqueidentifier,@pass bit OUTPUT',@lake,@fish,@pass OUTPUT;
