@@ -12,6 +12,13 @@ vpu  one NHDPlus V2.1 vector processing unit (01, 02, 03N, 03S, 03W, 04 .. 09, 1
        NHDPlusV21_<DA>_<VPU>_NHDPlusAttributes_<nn>.7z PlusFlow.dbf          -> nhd_plusflow
                                                        PlusFlowlineVAA.dbf + elevslope.dbf -> nhd_flowline_vaa
      The current file names (<nn> is the file's own revision) come from the bucket listing.
+hr   one NHDPlus HR HU4 (0101 .. 2203) from the USGS National Map staged products, GeoPackage edition
+     (StagedProducts/Hydrography/NHDPlusHR/VPU/Current/GPKG/NHDPLUS_H_<HU4>_HU4_GPKG.zip), read with sqlite3 (no
+     GDAL): NHDFlowline -> nhd_flowline, NHDPlusCatchment -> nhd_catchment, NHDPlusFlow -> nhd_plusflow,
+     NHDPlusFlowlineVAA (elevation / slope included) -> nhd_flowline_vaa. comid / feature_id = NHDPlusID (a 14-digit
+     integer stored as REAL, exact), nhd_release 'HR', vpu_id = the HU4. wb_area_comid: the NHDPlusID of the
+     NHDWaterbody / NHDArea whose Permanent_Identifier the flowline names. HR PlusFlow has no hydro_seq / drainage-area
+     columns (NULL; they are in the VAA). Work files in <workdir>\\hr_<HU4>.
 wbd  one Watershed Boundary Dataset HU2 region (01 .. 22) from the USGS National Map staged products
      (WBD_<HU2>_HU2_Shape.zip: WBDHU2 .. WBDHU16 shapefiles) -> wbd_huc, every level kept by --levels.
 
@@ -65,10 +72,10 @@ NO_VALUE = (-9998, -9999, -9998.0, -9999.0)
 
 
 # ---------------------------------------------------------------------------------------------------- files
-def s3_keys(prefix):
+def s3_keys(prefix, bucket=NHD_BUCKET):
     keys, token = [], None
     while True:
-        url = NHD_BUCKET + '?list-type=2&prefix=' + prefix + ('&continuation-token=' + urllib.request.quote(token) if token else '')
+        url = bucket + '?list-type=2&prefix=' + prefix + ('&continuation-token=' + urllib.request.quote(token) if token else '')
         with urllib.request.urlopen(url, timeout=120) as r:
             root = ET.fromstring(r.read())
         ns = {'s': root.tag.split('}')[0].strip('{')}
@@ -421,10 +428,163 @@ def load_wbd(src, hu2, out, db, levels, simplify):
 
 
 # ---------------------------------------------------------------------------------------------------- main
+# ---------------------------------------------------------------------------------------------------- NHDPlus HR
+HR_PREFIX = 'StagedProducts/Hydrography/NHDPlusHR/VPU/Current/GPKG/'
+HR_BUCKET = 'https://prd-tnm.s3.amazonaws.com/'
+GPKG_ENVELOPE = {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}
+
+
+def hr_key(hu4):
+    """(S3 key, size) of the current NHDPlus HR GeoPackage zip of one HU4."""
+    found = [(k, s) for k, s in s3_keys(HR_PREFIX, HR_BUCKET) if re.search(r'/NHDPLUS_H_%s_HU4(_\d+)?_GPKG\.zip$' % hu4, k)]
+    if not found:
+        raise SystemExit('no NHDPlus HR GeoPackage for HU4 %s under %s' % (hu4, HR_PREFIX))
+    return max(found)
+
+
+def gpkg_geom(b):
+    """A GeoPackage geometry blob (GP header + WKB, Z / M allowed) as a 2-D shapely geometry, or None."""
+    if b is None or len(b) < 8 or b[:2] != b'GP' or b[3] & 0x10:
+        return None
+    g = shapely.force_2d(shapely.from_wkb(bytes(b[8 + GPKG_ENVELOPE[(b[3] >> 1) & 7]:])))
+    if g.is_empty:
+        return None
+    return g if g.is_valid else shapely.make_valid(g)
+
+
+def gpkg_table(con, table):
+    """(Rec over the table's columns, iterator of (values, geometry or None)) for one GeoPackage table."""
+    cols = [r[1] for r in con.execute('PRAGMA table_info("%s")' % table)]
+    if not cols:
+        raise SystemExit('table %s not in the GeoPackage' % table)
+    gcol = con.execute('SELECT column_name FROM gpkg_geometry_columns WHERE table_name = ?', (table,)).fetchone()
+    gi = cols.index(gcol[0]) if gcol else None
+    rec = Rec([c for i, c in enumerate(cols) if i != gi])
+    for c in ('OBJECTID', 'VPUID') + tuple(c for c in cols if c.endswith('_description')):
+        rec.unused.discard(c.lower())                                   # known, not stored
+
+    def rows():
+        for row in con.execute('SELECT * FROM "%s"' % table):
+            row = list(row)
+            g = gpkg_geom(row.pop(gi)) if gi is not None else None
+            yield row, g
+    return rec, rows()
+
+
+def hr_id(v):
+    """NHDPlusID as stored in the GeoPackage (a REAL holding a 14-digit integer, exact below 2^53) -> int."""
+    return None if v in (None, '') else int(round(float(v)))
+
+
+def load_hr(gpkg, hu4, d, db, layers, simplify):
+    import sqlite3
+    con = sqlite3.connect('file:%s?mode=ro' % gpkg.replace('\\', '/'), uri=True)
+    written = []
+    if 'flowline' in layers:
+        # a flowline names the waterbody / area it runs through by Permanent_Identifier; NHDPlusID is the comid here
+        wb = {}
+        for t in ('NHDWaterbody', 'NHDArea'):
+            cols = [r[1].lower() for r in con.execute('PRAGMA table_info("%s")' % t)]
+            if 'nhdplusid' in cols and 'permanent_identifier' in cols:
+                wb.update({str(k): hr_id(v) for k, v in con.execute(
+                    'SELECT Permanent_Identifier, NHDPlusID FROM "%s"' % t)})
+        rec, rows = gpkg_table(con, 'NHDFlowline')
+        out = os.path.join(d, 'ENVMAP_WRITE_nhd_flowline_%s.sql' % hu4)
+        cols = ['comid', 'nhd_release', 'vpu_id', 'fdate', 'resolution', 'gnis_id', 'gnis_name', 'length_km', 'reach_code',
+                'flow_dir', 'wb_area_comid', 'ftype', 'fcode', 'enabled', 'nhd_flowline_shape']
+        w = SqlWriter(out, db, 'nhd_flowline', cols, keys={'comid'}, binlog=False)
+        skipped = 0
+        for v, g in rows:
+            comid = hr_id(rec.get(v, 'NHDPlusID'))
+            if g is None or not comid:
+                skipped += 1
+                continue
+            fcode = rec.get(v, 'FCode', kind='int')
+            for n in ('FType', 'Shape_Length', 'Permanent_Identifier', 'MainPath', 'InNetwork', 'VisibilityFilter',
+                      'Resolution'):
+                rec.get(v, n)                                          # ftype from fcode; resolution as text below
+            res = rec.get(v, 'Resolution_description', kind='str')
+            wbid = rec.get(v, 'WBArea_Permanent_Identifier', kind='str')
+            w.add({'comid': comid, 'nhd_release': 'HR', 'vpu_id': hu4,
+                   'fdate': rec.get(v, 'FDate', kind='date'), 'resolution': res,
+                   'gnis_id': rec.get(v, 'GNIS_ID', kind='str'), 'gnis_name': rec.get(v, 'GNIS_Name', kind='str'),
+                   'length_km': rec.get(v, 'LengthKM', kind='float'), 'reach_code': rec.get(v, 'ReachCode', kind='str'),
+                   'flow_dir': {1: 1, 0: 0}.get(rec.get(v, 'FlowDir', kind='int')),
+                   'wb_area_comid': wb.get(wbid) if wbid else None, 'ftype': fcode // 100 if fcode else None,
+                   'fcode': fcode, 'enabled': flag(rec.get(v, 'Enabled')), 'nhd_flowline_shape': Raw(geom_sql(g))})
+        report('nhd_flowline', rec, w.close(), skipped)
+        written.append(out)
+    if 'catchment' in layers:
+        rec, rows = gpkg_table(con, 'NHDPlusCatchment')
+        out = os.path.join(d, 'ENVMAP_WRITE_nhd_catchment_%s.sql' % hu4)
+        cols = ['feature_id', 'nhd_release', 'vpu_id', 'grid_code', 'source_fc', 'area_sq_km', 'nhd_catchment_shape']
+        w = SqlWriter(out, db, 'nhd_catchment', cols, keys={'feature_id'}, binlog=False)
+        skipped = 0
+        for v, g in rows:
+            fid = hr_id(rec.get(v, 'NHDPlusID'))
+            rec.get(v, 'SHAPE_Length'), rec.get(v, 'SHAPE_Area')
+            if g is None or not fid:
+                skipped += 1
+                continue
+            if simplify:
+                g = shapely.simplify(g, simplify, preserve_topology=True)
+            w.add({'feature_id': fid, 'nhd_release': 'HR', 'vpu_id': hu4, 'grid_code': rec.get(v, 'GridCode', kind='int'),
+                   'source_fc': rec.get(v, 'SourceFC', kind='str'), 'area_sq_km': rec.get(v, 'AreaSqKm', kind='float'),
+                   'nhd_catchment_shape': Raw(geom_sql(g))})
+        report('nhd_catchment', rec, w.close(), skipped)
+        written.append(out)
+    if 'plusflow' in layers:
+        rec, rows = gpkg_table(con, 'NHDPlusFlow')
+        out = os.path.join(d, 'ENVMAP_WRITE_nhd_plusflow_%s.sql' % hu4)
+        cols = ['from_comid', 'to_comid', 'nhd_release', 'vpu_id', 'node_number', 'delta_level', 'direction',
+                'gap_dist_km', 'has_geo']
+        w = SqlWriter(out, db, 'nhd_plusflow', cols, keys={'from_comid', 'to_comid'}, binlog=False)
+        bad = 0
+        for v, _ in rows:
+            f, t = hr_id(rec.get(v, 'FromNHDPID')) or 0, hr_id(rec.get(v, 'ToNHDPID')) or 0
+            for n in ('FromVPUID', 'ToVPUID', 'FromPermID', 'ToPermID'):
+                rec.get(v, n)
+            if f == 0 and t == 0:
+                bad += 1
+                continue
+            w.add({'from_comid': f, 'to_comid': t, 'nhd_release': 'HR', 'vpu_id': hu4,
+                   'node_number': hr_id(rec.get(v, 'NodeNumber')), 'delta_level': rec.get(v, 'DeltaLevel', kind='int'),
+                   'direction': rec.get(v, 'Direction', kind='int'), 'gap_dist_km': rec.get(v, 'GapDistKm', kind='float'),
+                   'has_geo': flag(rec.get(v, 'HasGeo'))})
+        report('nhd_plusflow', rec, w.close(), bad)
+        written.append(out)
+    if 'vaa' in layers:
+        rec, rows = gpkg_table(con, 'NHDPlusFlowlineVAA')
+        out = os.path.join(d, 'ENVMAP_WRITE_nhd_vaa_%s.sql' % hu4)
+        vaa = [(c, k, *n) + (('Thinner',) if c == 'thinner_code' else ()) for c, k, *n in VAA]
+        cols = ['comid', 'nhd_release', 'vpu_id'] + [c for c, *_ in vaa] + [c for c, *_ in ELEV]
+        w = SqlWriter(out, db, 'nhd_flowline_vaa', cols, keys={'comid'}, binlog=False)
+        for v, _ in rows:
+            rec.get(v, 'StatusFlag')
+            row = {'comid': hr_id(rec.get(v, 'NHDPlusID')), 'nhd_release': 'HR', 'vpu_id': hu4}
+            row.update({c: rec.get(v, *n, kind=k) for c, k, *n in vaa})
+            for c in ('hydro_seq', 'level_path_id', 'terminal_path_id', 'up_level_path_id', 'up_hydro_seq',
+                      'dn_level_path_id', 'dn_minor_hydro_seq', 'dn_hydro_seq'):
+                if row[c] is not None:
+                    row[c] = float(hr_id(row[c]))
+            if row['divergence'] not in (None, 0, 1, 2):
+                row['divergence'] = None
+            for c in ('stream_order', 'stream_calc', 'stream_level', 'dn_level'):
+                if row[c] is not None and row[c] < 0:
+                    row[c] = None
+            row.update({c: rec.get(v, *n, kind=k) for c, k, *n in ELEV})
+            if row['comid']:
+                w.add(row)
+        report('nhd_flowline_vaa', rec, w.close(), 0)
+        written.append(out)
+    con.close()
+    return written
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('kind', choices=('vpu', 'wbd'))
-    ap.add_argument('unit', help='VPU (03S) or HU2 region (03)')
+    ap.add_argument('kind', choices=('vpu', 'wbd', 'hr'))
+    ap.add_argument('unit', help='VPU (03S), HU2 region (03) or, for hr, HU4 (0420)')
     ap.add_argument('--workdir', default=r'F:\nhdplus')
     ap.add_argument('--download', action='store_true')
     ap.add_argument('--layers', default='flowline,catchment,plusflow,vaa')
@@ -462,6 +622,35 @@ def main():
             else:
                 load_vaa(src, vpu, out, a.db)
             written.append(out)
+    elif a.kind == 'hr':
+        hu4 = a.unit
+        if not re.fullmatch(r'\d{4}', hu4):
+            raise SystemExit('HU4 is four digits (0101 .. 2203)')
+        layers = [l.strip() for l in a.layers.split(',') if l.strip()]
+        if set(layers) - set(COMPONENTS):
+            raise SystemExit('--layers: one of ' + ','.join(COMPONENTS))
+        d = os.path.join(a.workdir, 'hr_' + hu4)
+        gpkg = os.path.join(d, 'files', 'NHDPLUS_H_%s_HU4_GPKG.gpkg' % hu4)
+        if a.download and not os.path.exists(gpkg):
+            key, size = hr_key(hu4)
+            print('%s (%.0f MB)' % (key.rsplit('/', 1)[1], size / 1048576))
+            arc = fetch(HR_BUCKET + key, os.path.join(d, key.rsplit('/', 1)[1]))
+            with zipfile.ZipFile(arc) as z:
+                name = [n for n in z.namelist() if n.lower().endswith('.gpkg') and '/' not in n and '\\' not in n]
+                if len(name) != 1:
+                    raise SystemExit('%s: expected one .gpkg at the top, found %s' % (arc, name))
+                os.makedirs(os.path.dirname(gpkg), exist_ok=True)
+                with z.open(name[0]) as src_f, open(gpkg + '.part', 'wb') as dst_f:
+                    while True:
+                        b = src_f.read(1 << 22)
+                        if not b:
+                            break
+                        dst_f.write(b)
+                os.replace(gpkg + '.part', gpkg)
+        if not os.path.exists(gpkg):
+            raise SystemExit('missing %s (use --download)' % gpkg)
+        print('HR HU4 %s from %s' % (hu4, gpkg))
+        written += load_hr(gpkg, hu4, d, a.db, layers, a.simplify_catchment)
     else:
         hu2 = a.unit.zfill(2)
         if not re.fullmatch(r'\d{2}', hu2):
