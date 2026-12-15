@@ -2,6 +2,15 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-14: **envmap `park`: marine areas (CPCAD marine + NOAA MPA Inventory).** `park_load.py cpcad --marine-only`
+  loads CPCAD's BIOME M zones in their own pass and page cache (`cpcad_m_<LOC>`): marine zones sit in province LOCs
+  too (QC 492, BC 199, PE 67) and in the marine regions LOC 14..21 (no park_state); `--marine` adds them to a land
+  load. New source `park_load.py noaampa`: NOAA's MPA Inventory 2024 public feature service (981 IUCN-categorised US
+  MPAs, park_source NOAAMPA, id Site_ID; State codes ASM / PRI / US-VI ... folded to AS / PR / VI; Gov_Level
+  Territorial = state, Partnership = other), because the PAD-US 4.1 REST service has only the Fee layer. Paging
+  orders by each layer's own object-id field (NOAA's is FID). Live on mysql-local envmap with the binlog on and the
+  droplet: CPCAD 22,433 (21,504 land + 929 marine), NOAAMPA 981, PADUS 242,506; counts and area sums identical.
+
 - 2026-12-14: **envmap `park` loaded: US (PAD-US 4.1) and Canada (CPCAD).** Applied on mysql-local envmap with the
   binlog on and replicated to the droplet; counts and area sums identical on both copies. CPCAD: 21,504 land zones
   (STATUS <> 0, BIOME T) in all 13 provinces / territories, 1,419,364 km2 (`park_load.py cpcad`, 153 MB script, 56 s).
