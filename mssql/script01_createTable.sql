@@ -2894,6 +2894,31 @@ GO
 
 -----------------------------------------------------------------------------------------------------------------------------------------------
 -----------------------------------------------------------------------------------------------------------------------------------------------
+-- lake_comment : comments on a water body (envfish-droid P4-02, water-body page "Comments"). Same shape and rules as
+-- catch_memo_comment, but hanging off dbo.lake instead of a catch log: any signed-in account posts (at most 50 a UTC
+-- day), its author or an admin deletes. Soft delete: a deleted comment keeps its row and text and is left out of the
+-- list. Written only by sp_lake_comment_add / sp_lake_comment_delete, read only by fn_lake_comment_list_json.
+-- sp_MergeLakes moves the rows to the survivor; deleting the water body deletes them (FK cascade).
+CREATE TABLE dbo.lake_comment
+    (
+        -- v7 guid via sp_NewGuidV7 in sp_lake_comment_add (peer-to-peer replication, no IDENTITY)
+        lake_comment_id      UNIQUEIDENTIFIER NOT NULL CONSTRAINT PK_lake_comment PRIMARY KEY,
+        lake_comment_lakeid  UNIQUEIDENTIFIER NOT NULL,   -- dbo.lake.lake_id
+        lake_comment_userid  UNIQUEIDENTIFIER NOT NULL,   -- author (dbo.Users.id, no FK like catch_memo)
+        lake_comment_text    NVARCHAR(2000)   NOT NULL,
+        lake_comment_created DATETIME2        NOT NULL CONSTRAINT DF_lake_comment_created DEFAULT SYSUTCDATETIME(),
+        lake_comment_deleted BIT              NOT NULL CONSTRAINT DF_lake_comment_deleted DEFAULT 0,
+        CONSTRAINT FK_lake_comment_lake FOREIGN KEY (lake_comment_lakeid)
+            REFERENCES dbo.lake (lake_id) ON DELETE CASCADE
+    );
+GO
+CREATE INDEX IX_lake_comment_lake ON dbo.lake_comment (lake_comment_lakeid, lake_comment_created DESC);
+GO
+CREATE INDEX IX_lake_comment_user ON dbo.lake_comment (lake_comment_userid, lake_comment_created);
+GO
+
+-----------------------------------------------------------------------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------------------------------------------------------------------
 -- Private user-to-user messaging (inbox + block + anti-spam send ban). Three tables, all keyed by
 -- dbo.Users.id (no FK -- same convention as catch_memo, which LEFT JOINs Users). Not in merge_table
 -- (single-node feature).

@@ -1,0 +1,19 @@
+-- geomap/script0.sql: preamble of the MySQL `geomap` database (2026-12-14): geographic modelling layers.
+--
+-- geomap holds layers that only CTRL needs, too big for the droplet's 10 GB envmap volume:
+--   nhd_flowline, nhd_catchment, nhd_plusflow, nhd_flowline_vaa - the USGS NHDPlus river network for hydrological
+--                    modelling (NHDFlowline.shp, Catchment.shp, PlusFlow, PlusFlowlineVAA), and
+--   wbd_huc        - Watershed Boundary Dataset HUC polygons, every level;
+-- loaded from the USGS files by ../envmap/load/nhdplus_load.py (--db geomap). They were created in envmap the same day
+-- and moved here; park stayed in envmap (the map service draws it).
+--
+-- Placement: ONLY on CTRL's Docker mysql-local, in the general tablespace `geomap` (tablespace_local.sql, inside the
+-- datadir F:\mysql-local\data). It is NOT replicated: the envmap channels in both directions carry
+-- REPLICATE_DO_DB=envmap, and every write to geomap runs with SET SESSION sql_log_bin = 0 (the loader scripts start with
+-- it) so its rows never reach the binary log, and so never the droplet's relay log either (the replica's IO thread
+-- copies every binlog event before its filter drops it). A rebuild reloads from the source files.
+--
+-- Like ../envmap/script0.sql this does not CREATE DATABASE / USE: the target database is selected by the connection
+-- (build.cmd <host> <user> geomap). Same conventions as envmap: shapes GEOMETRY SRID 4326 loaded with
+-- 'axis-order=long-lat', no foreign keys, readers go through functions / procedures (none written yet).
+SET NAMES utf8mb4;

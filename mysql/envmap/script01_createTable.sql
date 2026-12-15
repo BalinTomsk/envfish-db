@@ -252,3 +252,51 @@ CREATE TABLE map_zone
         OR (map_zone_level = 'municipality' AND map_zone_state IS NOT NULL AND map_zone_region IS NULL
                 AND map_zone_municipality IS NOT NULL))
 ) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- park: the boundary of one park or protected area in the US or Canada (2026-12-14, envmap-only, loaded from the
+--   source files; no service writes it yet). Sources: US PAD-US (USGS Protected Areas Database, which carries the
+--   national / state / local parks) or NPS boundaries; Canada CPCAD (Canadian Protected and Conserved Areas Database,
+--   federal + provincial + territorial) or Parks Canada boundaries.
+--   park_source + park_source_id: where the row came from ('PADUS' + its feature id, 'CPCAD' + ZONE_ID, 'NPS' + UNIT_CODE,
+--   'PC' + its id), unique, so a reload replaces a park instead of adding a copy. Another source of the same park is
+--   another row.
+--   park_country 'US' / 'CA'; park_state: the state / province code ('ON', 'MT') of the park, NULL when it spans several
+--   (park_states then lists them, 'ID,MT,WY').
+--   park_type: the designation as the source names it ('National Park', 'State Park', 'Provincial Park', 'Wilderness
+--   Area', 'National Wildlife Refuge', ...). park_level: who owns / runs it: federal, state (= province / territory),
+--   local, tribal (US tribal, CA Indigenous), private, other. park_manager: the managing agency ('NPS', 'Parks Canada',
+--   'Ontario Parks').
+--   park_iucn: IUCN category Ia, Ib, II, III, IV, V, VI, or NULL (not reported / not applicable).
+--   park_year: the year it was established, if known. park_area_sq_km: area from the source (not recomputed).
+--   park_shape: POLYGON or MULTIPOLYGON, SRID 4326, x = longitude on load (see Lake_Shape); NAD83 sources stored as is.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE park
+(
+    park_id            INT           NOT NULL AUTO_INCREMENT,
+    park_country       CHAR(2)       NOT NULL,
+    park_state         VARCHAR(3)    NULL,
+    park_states        VARCHAR(50)   NULL,
+    park_name          VARCHAR(255)  NOT NULL,
+    park_type          VARCHAR(100)  NULL,
+    park_level         VARCHAR(8)    NULL,
+    park_manager       VARCHAR(255)  NULL,
+    park_iucn          VARCHAR(3)    NULL,
+    park_year          SMALLINT      NULL,
+    park_area_sq_km    DOUBLE        NULL,
+    park_url           VARCHAR(512)  NULL,
+    park_source        VARCHAR(10)   NOT NULL,
+    park_source_id     VARCHAR(64)   NOT NULL,
+    park_shape         GEOMETRY      NOT NULL SRID 4326,
+    park_stamp         DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_park PRIMARY KEY (park_id),
+    UNIQUE KEY UK_park_source (park_source, park_source_id),
+    KEY IX_park_place (park_country, park_state, park_level),
+    KEY IX_park_name (park_name),
+    SPATIAL INDEX SIDX_park (park_shape),
+    CONSTRAINT CK_park_country CHECK (park_country IN ('US', 'CA')),
+    CONSTRAINT CK_park_level CHECK (park_level IS NULL
+        OR park_level IN ('federal', 'state', 'local', 'tribal', 'private', 'other')),
+    CONSTRAINT CK_park_iucn CHECK (park_iucn IS NULL OR park_iucn IN ('Ia', 'Ib', 'II', 'III', 'IV', 'V', 'VI')),
+    CONSTRAINT CK_park_area CHECK (park_area_sq_km IS NULL OR park_area_sq_km >= 0)
+) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;

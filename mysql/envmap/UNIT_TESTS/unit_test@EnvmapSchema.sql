@@ -21,8 +21,9 @@ BEGIN
                              LOWER(CONCAT(DATABASE(), '/lake_waterfall')), LOWER(CONCAT(DATABASE(), '/lake_map')),
                              LOWER(CONCAT(DATABASE(), '/lake_doc')),
                              LOWER(CONCAT(DATABASE(), '/regulation_zone')),
-                             LOWER(CONCAT(DATABASE(), '/map_zone')));
-    SELECT IF(v_n = 7, 'TEST 1 PASS: all 7 tables are in tablespace envmap',
+                             LOWER(CONCAT(DATABASE(), '/map_zone')),
+                             LOWER(CONCAT(DATABASE(), '/park')));
+    SELECT IF(v_n = 8, 'TEST 1 PASS: all 8 tables are in tablespace envmap',
                        'TEST 1 FAIL: a table is outside tablespace envmap') AS message;
 END //
 

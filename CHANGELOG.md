@@ -22,6 +22,152 @@ rule; on 300 sampled lakes the public set is unchanged for 297, and the 3 that d
 province's zone or gained their own province's. FishFind.Checks with FISHFIND_LOCAL_REGULATION_TESTS=1: 1,125 pass.
 Not applied to production.
 
+- 2026-12-15: **geomap: Mexico hydrography `inegi_*` + loader `nhdplus_load.py inegi <RHnn>`.** USGS NHD stops at the
+  border (NHDPlus HR has only the Mexican land draining to the US), so Mexico comes from INEGI's Red Hidrográfica
+  escala 1:50 000 edición 2.0 (2010; one zip per Región Hidrológica RH01..RH37, ~3.6 GB, found through the JavaScript
+  download tab of inegi.org.mx/temas/hidrografia; the 158 per-cuenca zips hold the same folders). Tables
+  `inegi_subbasin` (subc), `inegi_flowline` (hl; stored start point for the downstream walk), `inegi_drain_point` (dr),
+  `inegi_waterbody` (ha; key cve_subc + idbd), `inegi_place_name` (to: rivers, lakes, cenotes, springs). Geographic
+  GRS80, stored SRID 4326 as is. Test first: unit_test@GeomapInegi.sql (5) failed without the tables; all 28 geomap
+  tests pass. RH32 checked in a throwaway database: 2 sub-basins, 3,516 lines (2,812 continue into another line; the
+  rest reach the sea or karst sinks), 3,491 reach a drainage point, 2,575 water bodies, 186 names; a canal's point
+  matches its published degree-minute-second position. Tables created live (binlog off); the 37 regions loaded the same day.
+
+- 2026-12-14: **geomap `nhd_flowline_vaa.wb_area_type` VARCHAR(20) -> VARCHAR(40).** NHDPlus V2 VPUs 10L and 17 carry
+  WBAreaType 'Area of Complex Channels' (24 characters); strict mode refused it and both VAA loads stopped partway
+  (78,149 of 10L's and 11,516 of 17's rows in). Test first: unit_test@GeomapHydro.sql TEST 7 failed, all 23 geomap tests
+  pass after. Applied live (`ALTER ... ALGORITHM=INPLACE, LOCK=NONE`, binlog off) and both VAA scripts re-run (upserts).
+  The rest of the national V2 load (26 VPUs) finished without errors.
+
+- 2026-12-14: **geomap: plain NHD High Resolution tables `nhdh_*` for Alaska + loader `nhdplus_load.py nhd <HU4>`.**
+  Alaska has NHDPlus HR only for 28 HU8 units, so the whole state's plain USGS NHD (8 HU4 GeoPackages, 1901-1903 and
+  1905-1909 (WBD has no 1904), 5.8 GB, Dec 2023 / Jan 2024) goes to `nhdh_flowline`, `nhdh_flow` (NHDFlow links;
+  direction 709 In, 712 NetworkStart, 713 NetworkEnd), `nhdh_waterbody` (NHDWaterbody + NHDArea), `nhdh_feature`
+  (NHDPoint + NHDLine: dams, rapids, rocks, waterfalls, gauges). Keyed by NHD permanent identifier (numeric text or
+  braced GUID); `hu8` generated from the reach code. Alaska's NHDFlowlineVAA has no values and is not read. Test first:
+  unit_test@GeomapNhdh.sql (5) failed without the tables; all 22 geomap tests pass. 1907 checked in a throwaway database:
+  151,091 flowlines, 198,016 links (149,743 of 149,751 In links reach flowlines at both ends), 23,871 waterbodies /
+  areas, 301 points / lines (12 dams, 14 waterfalls); 1907 includes the Canadian Yukon headwaters. Tables created live
+  in geomap (binlog off) and the 8 units loaded the same day.
+
+- 2026-12-14: **nhdplus_load.py hr: Alaska HU8 units.** USGS publishes Alaska's NHDPlus HR per HU8
+  (`NHDPLUS_H_<HU8>_HU8_GPKG.zip`: 28 units, 5.3 GB, Cook Inlet 1902 and parts of 1905-1908; the rest of Alaska has
+  no NHDPlus HR), which the HU4-only national run skipped. `hr` now takes an 8-digit region-19 unit (vpu_id = the HU8).
+  NHN does not cover Alaska. 19020800 checked in a throwaway database (355 flowlines, 320 catchments / VAA, 454 of 460
+  links reach flowlines of the unit); the 28 units were loaded into geomap (binlog off) the same day.
+
+- 2026-12-14: **geomap: National Hydro Network tables `nhn_*` + loader `nhdplus_load.py nhn <unit>`.** Canada outside
+  the CHN: NRCan GeoBase NHN per work unit (1,501 units, 52.7 GB of shapefiles, mostly 2019-2020): `nhn_work_unit`,
+  `nhn_flow` (network linear flow, from / to junction), `nhn_junction`, `nhn_waterbody` (lake / river CGNDB ids),
+  `nhn_obstacle` (obstacle + man-made layers of every dimension: falls, rapids, rocks, dams). NID as BINARY(16). NHN
+  has no catchments or VAA. Banks, delimiters, littoral, islands, single-line watercourses, events and toponymy are
+  not loaded. Test first: unit_test@GeomapNhn.sql (5) failed without the tables, passes with them; all 17 geomap tests
+  pass. 02LB000 checked in a throwaway database: 16,192 flows, 16,968 junctions (every flow end found), 15,351 flows
+  reach a next flow, 1,579 waterbodies, 92 obstacles. Tables created live in geomap (binlog off); the units the CHN
+  covers are skipped; national load started the same day (1,301 units; 33 skipped). Malformed NHN ids in the source
+  (01AD000: two junction ids ending in 'X') no longer stop a unit: a feature with a bad own id is skipped, a bad junction
+  reference is stored NULL, and the ids are listed in the unit's log.
+
+- 2026-12-14: **geomap: Canadian Hydrospatial Network tables `chn_*` + loader `nhdplus_load.py chn <unit>`.** NRCan's
+  CHN (high-resolution network from the HRDEM, replacing the NHN) per work unit: `chn_work_unit`, `chn_flowline`,
+  `chn_flowline_vaa` (to_flowline_id = next reach downstream, NHDPlus-style hydro_seq / level path / arbolate sums),
+  `chn_catchment`, `chn_waterbody`, `chn_hydrolocation` (nexus, dams, gauges, outlets). Separate from nhd_* because every
+  CHN id is a UUID (BINARY(16), UUID_TO_BIN); name_id is the CGNDB key. Read from the unit's GeoPackage with sqlite3.
+  Only region 01 is released (33 work units in NB / NS / PE, 2.2 GB, Nov 2026). Test first: unit_test@GeomapChn.sql
+  (5) failed without the tables, passes with them; all 12 geomap tests pass in a throwaway database. 01DM000 checked in a
+  throwaway database: 3,235 flowlines / catchments, 3,176 VAA (all reach their flowline; the 44 without a downstream
+  link are the 44 terminal outlets), 797 lake links, 8 dams. Tables created live in geomap (binlog off) and the 33
+  units loaded the same day: 33 work units (98,891 km2), 408,348 flowlines, 405,423 VAA, 407,718 catchments (74,986 km2;
+  the unit outlines take in sea), 51,909 waterbodies (7,621 named), 396,585 hydrolocations (1,321 dams). NRCan's 01DH000
+  file also carries 7,051 VAA rows of an older build (2025-12-20) whose flowlines were redrawn with new ids (20 more in
+  three other units): the loader now keeps a VAA row only when its flowline is in the same file, and the 7,071 already
+  loaded were deleted (binlog off). After that no downstream link points at a missing flowline; 19 links cross from one
+  unit into the next; 616 flowlines (442 of them through lakes) have no catchment in the source.
+
+- 2026-12-14: **geomap: NHDPlus HR loader (`nhdplus_load.py hr <HU4>`).** Reads the USGS NHDPlus HR GeoPackage of one
+  HU4 (`StagedProducts/Hydrography/NHDPlusHR/VPU/Current/GPKG/`, 233 units, 116 GB) with Python's sqlite3, so no GDAL:
+  GeoPackage blobs are decoded (GP header + envelope, then WKB, Z / M dropped). NHDFlowline, NHDPlusCatchment,
+  NHDPlusFlow and NHDPlusFlowlineVAA (elevation / slope included) fill the same four geomap tables as V2 with
+  `nhd_release` 'HR' and `vpu_id` = the HU4; comid / feature_id = NHDPlusID (14 digits, stored as REAL in the file,
+  exact). A flowline's waterbody is resolved from its WBArea_Permanent_Identifier to the NHDWaterbody / NHDArea
+  NHDPlusID. HR PlusFlow has no hydro-sequence / drainage-area columns (NULL). Scripts write with the binlog off.
+  `s3_keys` takes the bucket. Tested on HU4 2008 in a throwaway database (432 flowlines, 110 catchments, 170 links,
+  111 VAA; 155 links reach flowlines of the unit); national load into geomap started the same day.
+
+- 2026-12-14: **envmap `park`: marine areas (CPCAD marine + NOAA MPA Inventory).** `park_load.py cpcad --marine-only`
+  loads CPCAD's BIOME M zones in their own pass and page cache (`cpcad_m_<LOC>`): marine zones sit in province LOCs
+  too (QC 492, BC 199, PE 67) and in the marine regions LOC 14..21 (no park_state); `--marine` adds them to a land
+  load. New source `park_load.py noaampa`: NOAA's MPA Inventory 2024 public feature service (981 IUCN-categorised US
+  MPAs, park_source NOAAMPA, id Site_ID; State codes ASM / PRI / US-VI ... folded to AS / PR / VI; Gov_Level
+  Territorial = state, Partnership = other), because the PAD-US 4.1 REST service has only the Fee layer. Paging
+  orders by each layer's own object-id field (NOAA's is FID). Live on mysql-local envmap with the binlog on and the
+  droplet: CPCAD 22,433 (21,504 land + 929 marine), NOAAMPA 981, PADUS 242,506; counts and area sums identical.
+
+- 2026-12-14: **envmap `park` loaded: US (PAD-US 4.1) and Canada (CPCAD).** Applied on mysql-local envmap with the
+  binlog on and replicated to the droplet; counts and area sums identical on both copies. CPCAD: 21,504 land zones
+  (STATUS <> 0, BIOME T) in all 13 provinces / territories, 1,419,364 km2 (`park_load.py cpcad`, 153 MB script, 56 s).
+  PAD-US: 296,425 Fee parcels of 55 states / territories (MP has none) merged into 242,506 parks, 4,936,246 km2
+  (`park_load.py padus --state ALL`, 486 MB script, 255 s); Alaska needed the native-JSON fetch from #148. Neither
+  envmap.ibd grew (local 5,236 MB, droplet 5,216 MB): the parks filled the space the geomap move freed. The droplet's
+  volume-envmap was resized to 20 GB (DigitalOcean, by the owner) and its ext4 grown online (`resize2fs /dev/sdb`):
+  14 GB free after the load. Scripts and cached pages: F:\parks\cpcad, F:\parks\padus.
+
+- 2026-12-14: **geomap: the NHDPlus / WBD modelling tables move out of envmap, CTRL only.** New MySQL database
+  `geomap` (`mysql/geomap/`: script0, script01_createTable, tablespace_local, build / generate cmd, UNIT_TESTS GeomapHydro
+  6 + GeomapSchema 1) holds `nhd_flowline`, `nhd_catchment`, `nhd_plusflow`, `nhd_flowline_vaa` and `wbd_huc` in its own
+  tablespace on CTRL's mysql-local; not replicated (envmap channels filter `REPLICATE_DO_DB=envmap`, every geomap write
+  runs with `sql_log_bin = 0`). `park` stays in envmap (EnvmapHydro -> EnvmapPark, 2 tests; EnvmapSchema TEST 1 counts
+  8 tables). `nhdplus_load.py` defaults to `--db geomap` and its scripts start with `SET SESSION sql_log_bin = 0`
+  (`SqlWriter(binlog=False)`). Live: the loaded 03S + WBD 03 rows were renamed into geomap and rebuilt into tablespace
+  geomap with the binlog off (counts unchanged: 123,847 / 55,586 / 74,018 / 56,604 / 9,534), then a replicated
+  `DROP TABLE IF EXISTS` in envmap removed the droplet's copies; replication healthy both ways. The droplet's
+  envmap.ibd does not shrink (5.2 GB); the freed space is reused by envmap. Tests: geomap 7/7, envmap 52/52.
+  `park_load.py`: a page that times out (PAD-US gateway 524 on Alaska's 10+ million-acre refuges) is asked again with
+  half as many features, down to one, then with 4x coarser server simplification up to 0.01 degree; `--page N`.
+
+- 2026-12-14: **envmap loaders for the NHDPlus / WBD / park tables** (`mysql/envmap/load/`). `nhdplus_load.py vpu
+  <VPU>` reads one NHDPlus V2.1 VPU (NHDFlowline.shp, Catchment.shp, PlusFlow.dbf, PlusFlowlineVAA.dbf + elevslope.dbf;
+  `--download` finds the current 7z names in the EPA bucket listing and extracts them with 7-Zip) and writes
+  one upsert script per table; `nhdplus_load.py wbd <HU2>` does the same for WBD HU2..HU16 from the USGS staged
+  shapefile zip. `park_load.py padus|cpcad` pages the PAD-US 4.1 Fee and CPCAD REST layers (GeoJSON, outSR 4326),
+  merges PAD-US parcels into one row per park (stable source id = state + sha1 of name / designation / manager) and
+  writes upserts into `park`. Shared helpers: `envmap_sql.py` (batched `INSERT ... AS new ON DUPLICATE KEY UPDATE`,
+  WKB with 'axis-order=long-lat', `--apply docker:<container>`). Checked in a throwaway database: synthetic NHDPlus V2 /
+  WBD files (values, NULL for -9998, text flags, reload = same rows) and real Rhode Island PAD-US (2,916 parcels ->
+  2,412 parks) and PEI CPCAD (582 zones), each loaded twice with no new rows; 2,990 of 2,994 shapes pass MySQL's
+  geographic ST_IsValid (4 PAD-US parcels whose parts nearly touch; ST_Contains / ST_Area still work on them).
+  Real NHDPlus V2 VPU 03S + WBD region 03 (downloaded 2026-12-14, F:\nhdplus), throwaway database: 123,847 flowlines,
+  55,586 catchments, 74,018 PlusFlow links, 56,604 VAA rows, 9,534 HUCs (HU2..HU12). Every VAA comid has a flowline;
+  flowlines without VAA are off-network canals / coastline; 3 links point into neighbouring VPUs. An upstream walk
+  over PlusFlow from the reach with the largest drainage area sums its 19,690 catchments to 36,730.4 km2, exactly
+  NHDPlus TotDASqKM. 78 WBD polygons (64 in the Savannah basin) fail geographic ST_IsValid but are planar-valid and
+  answer ST_Contains. Fixes from the real files: 7-Zip for extraction (Windows tar.exe has no LZMA; SEVENZIP / PATH /
+  Program Files), the download folder is created, WBD noncontrib is ACRES (noncontr_1 = km2), VAA Divergence 9 and
+  StreamOrder -9 (coastline rows) stored NULL. Size: 03S + WBD 03 = ~830 MB of tables at full resolution (WBD 390,
+  catchment 269); `--simplify(-catchment) 0.0002` halves the catchment script and cuts WBD to a fifth. Not on live
+  envmap yet.
+
+- 2026-12-14: **envmap: NHDPlus / WBD modelling tables and park boundaries.** Six new envmap-only tables in tablespace
+  `envmap` (`script01_createTable.sql`): `nhd_flowline` (NHDFlowline.shp, river network, optional `lake_id` link),
+  `nhd_catchment` (Catchment.shp, local drainage area per flowline), `nhd_plusflow` (PlusFlow from -> to links, 0 =
+  headwater / terminal, indexed both ways), `nhd_flowline_vaa` (PlusFlowlineVAA + elevslope: hydro_seq navigation,
+  stream order, drainage areas, slope), `wbd_huc` (WBD HUC2..HUC16 polygons, level generated from the code length) and
+  `park` (US PAD-US / NPS and Canada CPCAD / Parks Canada boundaries, unique per source id, IUCN / level checks).
+  `comid` is BIGINT so NHDPlus V2 COMIDs and NHDPlus HR NHDPlusIDs both fit (`nhd_release` 'V2' / 'HR', `vpu_id` per
+  loaded unit). Shapes 2-D, SRID 4326, long-lat on load. Tables only: no loader, read function or write procedure yet.
+  Tests: EnvmapSchema 1 counts 13 tables; new `unit_test@EnvmapHydro.sql` (8); all 58 envmap tests PASS in a throwaway
+  db. Applied 2026-12-14 on mysql-local envmap (`USE envmap`, binlog on), replicated and checked on the droplet.
+
+- 2026-12-08: **Comments on a water body (`lake_comment`, envfish-droid P4-02).** The portal had comments only under a
+  catch log (`catch_memo_comment`); this is the same thread on `dbo.lake`. New table `dbo.lake_comment` (v7 id, text
+  1-2000, soft-delete flag, FK to `lake` with cascade), read by `fn_lake_comment_list_json(@lake, @viewer, @limit)`
+  (newest first, deleted left out, author name hidden when it is an e-mail, lower-case ids, NULL for an unknown water
+  body) and written by `sp_lake_comment_add` (1 / -1 fifty a UTC day / -2 bad text / -3 no water body) and
+  `sp_lake_comment_delete` (author or admin, soft; 1 / 0 not found / -1 not yours). `sp_MergeLakes` moves the comments
+  to the survivor. Caller: docapi 1.57.0 `RiverCommentController`. Tests: `unit_test@LakeComment.sql` (8; failed
+  first, objects missing); full autorun: the 8 pass, the other failures (CatchMemo 44, env.* map/station/oxygen) fail
+  the same on origin/main. Applied 2026-12-08 on local envionx and CTRL envionx (re-run clean); production pending.
+
 ## 2026-12-08 — staged native portal footer counter
 
 Added read-only fn_portal_footer_counter for FishFind.PortalServices.SqlPortalFooterCounter.ReadAsync, preserving original raw text and empty missing/null behavior. Five failing-first/local rollback tests pass. User authorized versioned source/local testing only; no production changes. See mssql/PORTAL_FOOTER_CONTRACT.md.
