@@ -135,6 +135,23 @@ BEGIN
     ROLLBACK;
 END //
 
+-- ----------------------------------------------------------------
+-- TEST 7: VAA keeps the longest NHDPlus V2 WBAreaType ('Area of Complex Channels', 24 chars, VPUs 10L / 17)
+-- ----------------------------------------------------------------
+DROP PROCEDURE IF EXISTS test_07 //
+CREATE PROCEDURE test_07()
+BEGIN
+    DECLARE v_n INT;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 7 FAIL: unexpected SQL error' AS message; END;
+    START TRANSACTION;
+    INSERT INTO nhd_flowline_vaa (comid, nhd_release, vpu_id, wb_area_type)
+    VALUES (900007, 'V2', '10L', 'Area of Complex Channels');
+    SELECT COUNT(*) INTO v_n FROM nhd_flowline_vaa WHERE comid = 900007 AND wb_area_type = 'Area of Complex Channels';
+    SELECT IF(v_n = 1, 'TEST 7 PASS: VAA keeps Area of Complex Channels whole',
+                       'TEST 7 FAIL: wb_area_type cut or refused') AS message;
+    ROLLBACK;
+END //
+
 DELIMITER ;
 
 CALL test_01();
@@ -143,6 +160,7 @@ CALL test_03();
 CALL test_04();
 CALL test_05();
 CALL test_06();
+CALL test_07();
 
 DROP PROCEDURE IF EXISTS test_01;
 DROP PROCEDURE IF EXISTS test_02;
@@ -150,3 +168,4 @@ DROP PROCEDURE IF EXISTS test_03;
 DROP PROCEDURE IF EXISTS test_04;
 DROP PROCEDURE IF EXISTS test_05;
 DROP PROCEDURE IF EXISTS test_06;
+DROP PROCEDURE IF EXISTS test_07;
