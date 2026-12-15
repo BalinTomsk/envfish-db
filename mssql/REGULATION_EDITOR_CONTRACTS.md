@@ -8,14 +8,20 @@ ported from aspnet/Editor/LakeRegulation.aspx.cs.
 
 - sp_regulation_upsert retains its existing one-JSON-argument docapi contract. Optional
   @editor=1 and @edit_id enable the legacy editor's ID-based identity changes and its
-  country-independent duplicate lookup. Existing row country is preserved. New editor rows retain
-  the legacy CA default; this is intentional source parity, not a new country policy.
-- sp_regulation_clone copies source-owned water-body rules only, retains the legacy column set,
+  country-independent duplicate lookup. Existing row country is preserved. A new row with no
+  country takes the water body's source country (CA only when that is unknown; 2026-12-15, was
+  always CA). A zoneId without state is refused: zone numbers belong to one province/state.
+- sp_regulation_clone copies source-owned water-body rules only, copies the country too (2026-12-15),
   skips species absent from the target, and skips existing target identities. It returns copied
   and missing-species counts through output parameters. Inherited zone/region rules are not copied.
 - sp_regulation_delete deletes by the selected integer ID, including an inherited rule.
 - sp_lake_regulation_editor_load returns header, catalogue, water-body species, zone species and
   editable regulations as five result sets. @extra_zone retains the newly saved zone in the grid.
+  The header state is NULL when the water body has no source state (no 'ON' fallback, 2026-12-15);
+  the rules come from fn_lake_regulation_editor_rules(@lake, @extra_zone).
+- Zone rules match on zone_id AND state (2026-12-15): fn_GetAllLakeZones returns (zone_id, country,
+  state); fn_GetLakeRegulations, fn_regulation_editor_fish, fn_lake_regulation_editor_rules (editor
+  grid) and fn_lake_regulation_view_rules (public Regulations tab, HasRegulations) all use it.
 - fn_regulation_editor_fish includes cross-end source/mouth zone matches, as legacy does.
 - Notes use OPENJSON's nvarchar(max) projection to preserve the editor's long-text field.
 

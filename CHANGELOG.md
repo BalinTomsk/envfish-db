@@ -14,6 +14,89 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   parcels, Designation 12,241, Proclamation 3,422, Marine 1,717); the droplet copy has the same counts and area sums.
   PAD-US Marine overlaps the NOAAMPA rows. Some easement groups fail MySQL ST_IsValid (RI 21 of 1,513), as a few Fee
   rows do.
+## 2026-12-15 — regulation zones scoped to their province/state; country on new rules
+
+A zone number belongs to one province/state, but zone rules matched on `zone_id` alone, so a rule for zone N of one
+province reached water bodies in zone N of another. Now every reader matches zone_id AND state:
+`fn_GetAllLakeZones` returns (zone_id, country, state) and also reads the water body's own source/mouth (side 16/32;
+before, only linked water bodies were read); `fn_GetLakeRegulations`, `fn_regulation_editor_fish` use it. New
+`fn_lake_regulation_editor_rules(@lake, @extra_zone)` (editor grid: legacy `Editor/LakeRegulation.aspx`, Core
+`LakeRegulationEditor` / `sp_lake_regulation_editor_load`) and `fn_lake_regulation_view_rules(@lake)` (public tab:
+`Resources/wfRiverViewRegulations.aspx`, `ResDbLayer.HasRegulations`, Core `WaterRepository`). No `'ON'` fallback any
+more: a water body without a source state gets no zone or province rules. `sp_regulation_upsert`: a new row without
+country takes the water body's source country (was always CA); a zoneId without state is refused.
+`sp_regulation_clone` copies `country`. Tests: `unit_test@RegulationZoneScope.sql` (9, failed first, pass now);
+RegulationEditor TEST 7 fixture gets a state. Full run: 700 PASS, the same 15 old failures. Applied to CTRL envionx 2026-12-15
+(one transaction, 8 objects; CTRL also lacked the 2026-11-30 editor contracts, so `fn_regulation_editor_fish`,
+`sp_regulation_clone`, `sp_lake_regulation_editor_load` and the unchanged `sp_regulation_delete` were created there;
+`sp_regulation_upsert` there was the older docapi version). On CTRL a Manitoba lake no longer gets an Ontario zone-4
+rule; on 300 sampled lakes the public set is unchanged for 297, and the 3 that differ lost a rule from another
+province's zone or gained their own province's. FishFind.Checks with FISHFIND_LOCAL_REGULATION_TESTS=1: 1,125 pass.
+**Applied to production 2026-12-15** (targeted script of the 9 objects, one transaction, after a read-only
+preflight: prod held the same 3 old definitions as CTRL and lacked the other 6; logs in `F:\regzone_prod`). After
+counts match CTRL: the Manitoba sample lake lost the Ontario zone-4 rule.
+
+- 2026-12-15: **geomap: Mexico hydrography `inegi_*` + loader `nhdplus_load.py inegi <RHnn>`.** USGS NHD stops at the
+  border (NHDPlus HR has only the Mexican land draining to the US), so Mexico comes from INEGI's Red Hidrográfica
+  escala 1:50 000 edición 2.0 (2010; one zip per Región Hidrológica RH01..RH37, ~3.6 GB, found through the JavaScript
+  download tab of inegi.org.mx/temas/hidrografia; the 158 per-cuenca zips hold the same folders). Tables
+  `inegi_subbasin` (subc), `inegi_flowline` (hl; stored start point for the downstream walk), `inegi_drain_point` (dr),
+  `inegi_waterbody` (ha; key cve_subc + idbd), `inegi_place_name` (to: rivers, lakes, cenotes, springs). Geographic
+  GRS80, stored SRID 4326 as is. Test first: unit_test@GeomapInegi.sql (5) failed without the tables; all 28 geomap
+  tests pass. RH32 checked in a throwaway database: 2 sub-basins, 3,516 lines (2,812 continue into another line; the
+  rest reach the sea or karst sinks), 3,491 reach a drainage point, 2,575 water bodies, 186 names; a canal's point
+  matches its published degree-minute-second position. Tables created live (binlog off); the 37 regions loaded the same day.
+
+- 2026-12-14: **geomap `nhd_flowline_vaa.wb_area_type` VARCHAR(20) -> VARCHAR(40).** NHDPlus V2 VPUs 10L and 17 carry
+  WBAreaType 'Area of Complex Channels' (24 characters); strict mode refused it and both VAA loads stopped partway
+  (78,149 of 10L's and 11,516 of 17's rows in). Test first: unit_test@GeomapHydro.sql TEST 7 failed, all 23 geomap tests
+  pass after. Applied live (`ALTER ... ALGORITHM=INPLACE, LOCK=NONE`, binlog off) and both VAA scripts re-run (upserts).
+  The rest of the national V2 load (26 VPUs) finished without errors.
+
+- 2026-12-14: **geomap: plain NHD High Resolution tables `nhdh_*` for Alaska + loader `nhdplus_load.py nhd <HU4>`.**
+  Alaska has NHDPlus HR only for 28 HU8 units, so the whole state's plain USGS NHD (8 HU4 GeoPackages, 1901-1903 and
+  1905-1909 (WBD has no 1904), 5.8 GB, Dec 2023 / Jan 2024) goes to `nhdh_flowline`, `nhdh_flow` (NHDFlow links;
+  direction 709 In, 712 NetworkStart, 713 NetworkEnd), `nhdh_waterbody` (NHDWaterbody + NHDArea), `nhdh_feature`
+  (NHDPoint + NHDLine: dams, rapids, rocks, waterfalls, gauges). Keyed by NHD permanent identifier (numeric text or
+  braced GUID); `hu8` generated from the reach code. Alaska's NHDFlowlineVAA has no values and is not read. Test first:
+  unit_test@GeomapNhdh.sql (5) failed without the tables; all 22 geomap tests pass. 1907 checked in a throwaway database:
+  151,091 flowlines, 198,016 links (149,743 of 149,751 In links reach flowlines at both ends), 23,871 waterbodies /
+  areas, 301 points / lines (12 dams, 14 waterfalls); 1907 includes the Canadian Yukon headwaters. Tables created live
+  in geomap (binlog off) and the 8 units loaded the same day.
+
+- 2026-12-14: **nhdplus_load.py hr: Alaska HU8 units.** USGS publishes Alaska's NHDPlus HR per HU8
+  (`NHDPLUS_H_<HU8>_HU8_GPKG.zip`: 28 units, 5.3 GB, Cook Inlet 1902 and parts of 1905-1908; the rest of Alaska has
+  no NHDPlus HR), which the HU4-only national run skipped. `hr` now takes an 8-digit region-19 unit (vpu_id = the HU8).
+  NHN does not cover Alaska. 19020800 checked in a throwaway database (355 flowlines, 320 catchments / VAA, 454 of 460
+  links reach flowlines of the unit); the 28 units were loaded into geomap (binlog off) the same day.
+
+- 2026-12-14: **geomap: National Hydro Network tables `nhn_*` + loader `nhdplus_load.py nhn <unit>`.** Canada outside
+  the CHN: NRCan GeoBase NHN per work unit (1,501 units, 52.7 GB of shapefiles, mostly 2019-2020): `nhn_work_unit`,
+  `nhn_flow` (network linear flow, from / to junction), `nhn_junction`, `nhn_waterbody` (lake / river CGNDB ids),
+  `nhn_obstacle` (obstacle + man-made layers of every dimension: falls, rapids, rocks, dams). NID as BINARY(16). NHN
+  has no catchments or VAA. Banks, delimiters, littoral, islands, single-line watercourses, events and toponymy are
+  not loaded. Test first: unit_test@GeomapNhn.sql (5) failed without the tables, passes with them; all 17 geomap tests
+  pass. 02LB000 checked in a throwaway database: 16,192 flows, 16,968 junctions (every flow end found), 15,351 flows
+  reach a next flow, 1,579 waterbodies, 92 obstacles. Tables created live in geomap (binlog off); the units the CHN
+  covers are skipped; national load started the same day (1,301 units; 33 skipped). Malformed NHN ids in the source
+  (01AD000: two junction ids ending in 'X') no longer stop a unit: a feature with a bad own id is skipped, a bad junction
+  reference is stored NULL, and the ids are listed in the unit's log.
+
+- 2026-12-14: **geomap: Canadian Hydrospatial Network tables `chn_*` + loader `nhdplus_load.py chn <unit>`.** NRCan's
+  CHN (high-resolution network from the HRDEM, replacing the NHN) per work unit: `chn_work_unit`, `chn_flowline`,
+  `chn_flowline_vaa` (to_flowline_id = next reach downstream, NHDPlus-style hydro_seq / level path / arbolate sums),
+  `chn_catchment`, `chn_waterbody`, `chn_hydrolocation` (nexus, dams, gauges, outlets). Separate from nhd_* because every
+  CHN id is a UUID (BINARY(16), UUID_TO_BIN); name_id is the CGNDB key. Read from the unit's GeoPackage with sqlite3.
+  Only region 01 is released (33 work units in NB / NS / PE, 2.2 GB, Nov 2026). Test first: unit_test@GeomapChn.sql
+  (5) failed without the tables, passes with them; all 12 geomap tests pass in a throwaway database. 01DM000 checked in a
+  throwaway database: 3,235 flowlines / catchments, 3,176 VAA (all reach their flowline; the 44 without a downstream
+  link are the 44 terminal outlets), 797 lake links, 8 dams. Tables created live in geomap (binlog off) and the 33
+  units loaded the same day: 33 work units (98,891 km2), 408,348 flowlines, 405,423 VAA, 407,718 catchments (74,986 km2;
+  the unit outlines take in sea), 51,909 waterbodies (7,621 named), 396,585 hydrolocations (1,321 dams). NRCan's 01DH000
+  file also carries 7,051 VAA rows of an older build (2025-12-20) whose flowlines were redrawn with new ids (20 more in
+  three other units): the loader now keeps a VAA row only when its flowline is in the same file, and the 7,071 already
+  loaded were deleted (binlog off). After that no downstream link points at a missing flowline; 19 links cross from one
+  unit into the next; 616 flowlines (442 of them through lakes) have no catchment in the source.
 
 - 2026-12-14: **geomap: NHDPlus HR loader (`nhdplus_load.py hr <HU4>`).** Reads the USGS NHDPlus HR GeoPackage of one
   HU4 (`StagedProducts/Hydrography/NHDPlusHR/VPU/Current/GPKG/`, 233 units, 116 GB) with Python's sqlite3, so no GDAL:

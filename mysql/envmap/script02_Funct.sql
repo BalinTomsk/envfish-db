@@ -659,23 +659,29 @@ BEGIN
         RETURN NULL;
     END IF;
     SET v_point = ST_PointFromText(CONCAT('POINT(', p_lon, ' ', p_lat, ')'), 4326, 'axis-order=long-lat');
+    -- The shapes stay out of the window sort (the LIMIT keeps the derived table from being merged): sorting rows
+    -- that carry them fails with 1038 Out of sort memory inside large areas such as Nunavut.
     SELECT JSON_ARRAYAGG(JSON_OBJECT('id', z.map_zone_id, 'level', z.map_zone_level, 'country', z.map_zone_country,
                                      'state', z.map_zone_state, 'region', z.map_zone_region,
                                      'county', z.map_zone_county,
                                      'municipality', z.map_zone_municipality, 'code', z.map_zone_code,
                                      'name', z.map_zone_name, 'source', z.map_zone_source,
                                      'stamp', DATE_FORMAT(z.map_zone_stamp, '%Y-%m-%dT%H:%i:%sZ'),
-                                     'bbox', fn_regulation_zone_bbox(z.map_zone_shape)))
+                                     'bbox', z.bbox))
            OVER (ORDER BY z.map_zone_country, z.map_zone_state,
                           FIELD(z.map_zone_level, 'country', 'state', 'region', 'county', 'municipality'),
                           z.map_zone_region, z.map_zone_county, z.map_zone_municipality
                  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
       INTO v_list
-      FROM map_zone z
-     WHERE MBRContains(z.map_zone_shape, v_point)
-       AND ST_Contains(z.map_zone_shape, v_point)
-       AND (p_country IS NULL OR z.map_zone_country = UPPER(p_country))
-       AND (p_level IS NULL OR z.map_zone_level = LOWER(p_level))
+      FROM (SELECT z.map_zone_id, z.map_zone_level, z.map_zone_country, z.map_zone_state, z.map_zone_region,
+                   z.map_zone_county, z.map_zone_municipality, z.map_zone_code, z.map_zone_name,
+                   z.map_zone_source, z.map_zone_stamp, fn_regulation_zone_bbox(z.map_zone_shape) AS bbox
+              FROM map_zone z
+             WHERE MBRContains(z.map_zone_shape, v_point)
+               AND ST_Contains(z.map_zone_shape, v_point)
+               AND (p_country IS NULL OR z.map_zone_country = UPPER(p_country))
+               AND (p_level IS NULL OR z.map_zone_level = LOWER(p_level))
+             LIMIT 1000) z
      LIMIT 1;
     RETURN COALESCE(v_list, JSON_ARRAY());
 END //
