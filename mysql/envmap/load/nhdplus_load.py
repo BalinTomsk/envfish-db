@@ -16,13 +16,19 @@ hr   one NHDPlus HR HU4 (0101 .. 2203) from the USGS National Map staged product
      (StagedProducts/Hydrography/NHDPlusHR/VPU/Current/GPKG/NHDPLUS_H_<HU4>_HU4_GPKG.zip), read with sqlite3 (no
      GDAL): NHDFlowline -> nhd_flowline, NHDPlusCatchment -> nhd_catchment, NHDPlusFlow -> nhd_plusflow,
      NHDPlusFlowlineVAA (elevation / slope included) -> nhd_flowline_vaa. comid / feature_id = NHDPlusID (a 14-digit
-     integer stored as REAL, exact), nhd_release 'HR', vpu_id = the HU4. wb_area_comid: the NHDPlusID of the
+     integer stored as REAL, exact), nhd_release 'HR', vpu_id = the HU4. Alaska (region 19) is published per HU8
+     (NHDPLUS_H_<HU8>_HU8_GPKG.zip, 28 units in Dec 2026, Cook Inlet and parts of 1905-1908): give the 8 digits, vpu_id
+     is then the HU8. wb_area_comid: the NHDPlusID of the
      NHDWaterbody / NHDArea whose Permanent_Identifier the flowline names. HR PlusFlow has no hydro_seq / drainage-area
      columns (NULL; they are in the VAA). Work files in <workdir>\\hr_<HU4>.
 chn  one Canadian Hydrospatial Network work unit (01DM000 ...) from NRCan
      (ftp.maps.canada.ca/pub/nrcan_rncan/vector/chn_rhc/workunit_unitetravail/chn_rhc_<unit>.zip, one GeoPackage),
      read with sqlite3: work_unit, flowline, flowline_vaa, catchment, waterbody, hydrolocation -> chn_* (UUID ids as
      BINARY(16)). Work files in <workdir>\\chn_<unit>.
+nhd  one plain NHD High Resolution HU4 (Alaska: 1901-1903, 1905-1909) from the USGS National Map staged products
+     (StagedProducts/Hydrography/NHD/HU4/GPKG/NHD_H_<HU4>_HU4_GPKG.zip), read with sqlite3: NHDFlowline, NHDFlow,
+     NHDWaterbody + NHDArea, NHDPoint + NHDLine -> nhdh_flowline, nhdh_flow, nhdh_waterbody, nhdh_feature (ids are the
+     NHD permanent identifiers). Alaska's NHDFlowlineVAA is empty and is not read. Work files in <workdir>\\nhd_<HU4>.
 nhn  one National Hydro Network work unit (02LB000 ...) from NRCan GeoBase
      (ftp.maps.canada.ca/pub/nrcan_rncan/vector/geobase_nhn_rhn/shp_en/<2 digits>/nhn_rhn_<unit>_shp_en.zip,
      shapefiles): WORKUNIT_LIMIT_2, HN_NLFLOW_1, HN_HYDROJUNCT_0, HD_WATERBODY_2, HD_OBSTACLE_0/1/2 + HD_MANMADE_0/1/2
@@ -444,10 +450,11 @@ GPKG_ENVELOPE = {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}
 
 
 def hr_key(hu4):
-    """(S3 key, size) of the current NHDPlus HR GeoPackage zip of one HU4."""
-    found = [(k, s) for k, s in s3_keys(HR_PREFIX, HR_BUCKET) if re.search(r'/NHDPLUS_H_%s_HU4(_\d+)?_GPKG\.zip$' % hu4, k)]
+    """(S3 key, size) of the current NHDPlus HR GeoPackage zip of one HU4, or of one HU8 (Alaska is published per HU8)."""
+    found = [(k, s) for k, s in s3_keys(HR_PREFIX, HR_BUCKET)
+             if re.search(r'/NHDPLUS_H_%s_HU%d(_\d+)?_GPKG\.zip$' % (hu4, len(hu4)), k)]
     if not found:
-        raise SystemExit('no NHDPlus HR GeoPackage for HU4 %s under %s' % (hu4, HR_PREFIX))
+        raise SystemExit('no NHDPlus HR GeoPackage for HU%d %s under %s' % (len(hu4), hu4, HR_PREFIX))
     return max(found)
 
 
@@ -910,10 +917,101 @@ def load_nhn(src, unit, d, db):
     return written
 
 
+# ---------------------------------------------------------------------------------------------------- plain NHD HR
+NHD_URL = HR_BUCKET + 'StagedProducts/Hydrography/NHD/HU4/GPKG/NHD_H_%s_HU4_GPKG.zip'
+
+
+def load_nhdh(gpkg, hu4, d, db):
+    """Plain NHD High Resolution of one HU4 (Alaska): flowlines, NHDFlow links, waterbodies + areas, points + lines."""
+    import sqlite3
+    con = sqlite3.connect('file:%s?mode=ro' % gpkg.replace('\\', '/'), uri=True)
+    written = []
+    known = ('SHAPE_Length', 'SHAPE_Area', 'resolution_description', 'flowdir_description', 'mainpath_description',
+             'innetwork_description', 'visibilityfilter_description', 'fcode_description', 'visibilityfilter')
+
+    def table(layers, tbl, cols, row_of, shape_col):
+        out = os.path.join(d, 'ENVMAP_WRITE_%s_%s.sql' % (tbl, hu4))
+        w = SqlWriter(out, db, tbl, cols, keys={cols[0]} if shape_col else {cols[0], cols[1]}, binlog=False)
+        for layer, src in layers:
+            rec, rows = gpkg_table(con, layer)
+            before, skipped = w.rows, 0
+            for v, g in rows:
+                for n in known:
+                    rec.get(v, n)
+                if shape_col and g is None:
+                    skipped += 1
+                    continue
+                row = row_of(rec, v, src)
+                if row is None:
+                    skipped += 1
+                    continue
+                if shape_col:
+                    row[shape_col] = Raw(geom_sql(g))
+                w.add(row)
+            report('%s (%s)' % (tbl, layer), rec, w.rows - before, skipped, 'no geometry or id')
+        w.close()
+        written.append(out)
+
+    def common(rec, v):
+        pid = rec.get(v, 'permanent_identifier', kind='str')
+        return None if not pid else {'permanent_identifier': pid[:40], 'hu4': hu4,
+                                     'fdate': rec.get(v, 'fdate', kind='date'),
+                                     'gnis_id': rec.get(v, 'gnis_id', kind='str'),
+                                     'gnis_name': rec.get(v, 'gnis_name', kind='str'),
+                                     'ftype': rec.get(v, 'ftype', kind='int'), 'fcode': rec.get(v, 'fcode', kind='int')}
+
+    def flowline(rec, v, _):
+        r = common(rec, v)
+        if r:
+            r.update({'reach_code': rec.get(v, 'reachcode', kind='str'), 'resolution': rec.get(v, 'resolution', kind='int'),
+                      'length_km': rec.get(v, 'lengthkm', kind='float'), 'flow_dir': rec.get(v, 'flowdir', kind='int'),
+                      'wb_area_permanent_identifier': rec.get(v, 'wbarea_permanent_identifier', kind='str'),
+                      'main_path': rec.get(v, 'mainpath', kind='int'), 'in_network': rec.get(v, 'innetwork', kind='int'),
+                      'enabled': flag(rec.get(v, 'Enabled'))})
+        return r
+    table([('NHDFlowline', None)], 'nhdh_flowline',
+          ['permanent_identifier', 'hu4', 'reach_code', 'fdate', 'resolution', 'gnis_id', 'gnis_name', 'length_km',
+           'flow_dir', 'wb_area_permanent_identifier', 'ftype', 'fcode', 'main_path', 'in_network', 'enabled',
+           'nhdh_flowline_shape'], flowline, 'nhdh_flowline_shape')
+
+    def flow(rec, v, _):
+        f, t = rec.get(v, 'from_permanent_identifier', kind='str'), rec.get(v, 'to_permanent_identifier', kind='str')
+        rec.get(v, 'direction_description')
+        if not f or not t:
+            return None
+        return {'from_permanent_identifier': f[:40], 'to_permanent_identifier': t[:40], 'hu4': hu4,
+                'direction': rec.get(v, 'direction', kind='int'), 'delta_level': rec.get(v, 'deltalevel', kind='int')}
+    table([('NHDFlow', None)], 'nhdh_flow',
+          ['from_permanent_identifier', 'to_permanent_identifier', 'hu4', 'direction', 'delta_level'], flow, None)
+
+    def waterbody(rec, v, src):
+        r = common(rec, v)
+        if r:
+            rec.get(v, 'resolution')
+            r.update({'source_layer': src, 'reach_code': rec.get(v, 'reachcode', kind='str'),
+                      'area_sq_km': rec.get(v, 'areasqkm', kind='float'), 'elevation': rec.get(v, 'elevation', kind='float')})
+        return r
+    table([('NHDWaterbody', 'waterbody'), ('NHDArea', 'area')], 'nhdh_waterbody',
+          ['permanent_identifier', 'source_layer', 'hu4', 'reach_code', 'fdate', 'gnis_id', 'gnis_name', 'area_sq_km',
+           'elevation', 'ftype', 'fcode', 'nhdh_waterbody_shape'], waterbody, 'nhdh_waterbody_shape')
+
+    def feature(rec, v, src):
+        r = common(rec, v)
+        if r:
+            rec.get(v, 'resolution'), rec.get(v, 'lengthkm')
+            r.update({'source_layer': src, 'reach_code': rec.get(v, 'reachcode', kind='str')})
+        return r
+    table([('NHDPoint', 'point'), ('NHDLine', 'line')], 'nhdh_feature',
+          ['permanent_identifier', 'source_layer', 'hu4', 'reach_code', 'fdate', 'gnis_id', 'gnis_name', 'ftype', 'fcode',
+           'nhdh_feature_shape'], feature, 'nhdh_feature_shape')
+    con.close()
+    return written
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('kind', choices=('vpu', 'wbd', 'hr', 'chn', 'nhn'))
-    ap.add_argument('unit', help='VPU (03S), HU2 region (03), HU4 for hr (0420) or CHN work unit (01DM000)')
+    ap.add_argument('kind', choices=('vpu', 'wbd', 'hr', 'chn', 'nhn', 'nhd'))
+    ap.add_argument('unit', help='VPU (03S), HU2 region (03), HU4 / Alaska HU8 for hr (0420, 19020101), CHN / NHN work unit')
     ap.add_argument('--workdir', default=r'F:\nhdplus')
     ap.add_argument('--download', action='store_true')
     ap.add_argument('--layers', default='flowline,catchment,plusflow,vaa')
@@ -953,13 +1051,13 @@ def main():
             written.append(out)
     elif a.kind == 'hr':
         hu4 = a.unit
-        if not re.fullmatch(r'\d{4}', hu4):
-            raise SystemExit('HU4 is four digits (0101 .. 2203)')
+        if not re.fullmatch(r'\d{4}|19\d{6}', hu4):
+            raise SystemExit('hr unit is an HU4 (0101 .. 2203) or, for Alaska, an HU8 (19020101)')
         layers = [l.strip() for l in a.layers.split(',') if l.strip()]
         if set(layers) - set(COMPONENTS):
             raise SystemExit('--layers: one of ' + ','.join(COMPONENTS))
         d = os.path.join(a.workdir, 'hr_' + hu4)
-        gpkg = os.path.join(d, 'files', 'NHDPLUS_H_%s_HU4_GPKG.gpkg' % hu4)
+        gpkg = os.path.join(d, 'files', 'NHDPLUS_H_%s_HU%d_GPKG.gpkg' % (hu4, len(hu4)))
         if a.download and not os.path.exists(gpkg):
             key, size = hr_key(hu4)
             print('%s (%.0f MB)' % (key.rsplit('/', 1)[1], size / 1048576))
@@ -978,7 +1076,7 @@ def main():
                 os.replace(gpkg + '.part', gpkg)
         if not os.path.exists(gpkg):
             raise SystemExit('missing %s (use --download)' % gpkg)
-        print('HR HU4 %s from %s' % (hu4, gpkg))
+        print('HR HU%d %s from %s' % (len(hu4), hu4, gpkg))
         written += load_hr(gpkg, hu4, d, a.db, layers, a.simplify_catchment)
     elif a.kind == 'chn':
         unit = a.unit.upper()
@@ -1004,6 +1102,30 @@ def main():
             raise SystemExit('missing %s (use --download)' % gpkg)
         print('CHN work unit %s from %s' % (unit, gpkg))
         written += load_chn(gpkg, unit, d, a.db, a.simplify_catchment)
+    elif a.kind == 'nhd':
+        hu4 = a.unit
+        if not re.fullmatch(r'\d{4}', hu4):
+            raise SystemExit('nhd unit is an HU4 (1907)')
+        d = os.path.join(a.workdir, 'nhd_' + hu4)
+        gpkg = os.path.join(d, 'files', 'NHD_H_%s_HU4_GPKG.gpkg' % hu4)
+        if a.download and not os.path.exists(gpkg):
+            arc = fetch(NHD_URL % hu4, os.path.join(d, 'NHD_H_%s_HU4_GPKG.zip' % hu4))
+            with zipfile.ZipFile(arc) as z:
+                name = [n for n in z.namelist() if n.lower() == ('nhd_h_%s_hu4_gpkg.gpkg' % hu4)]
+                if len(name) != 1:
+                    raise SystemExit('%s: expected NHD_H_%s_HU4_GPKG.gpkg, found %s' % (arc, hu4, z.namelist()))
+                os.makedirs(os.path.dirname(gpkg), exist_ok=True)
+                with z.open(name[0]) as src_f, open(gpkg + '.part', 'wb') as dst_f:
+                    while True:
+                        b = src_f.read(1 << 22)
+                        if not b:
+                            break
+                        dst_f.write(b)
+                os.replace(gpkg + '.part', gpkg)
+        if not os.path.exists(gpkg):
+            raise SystemExit('missing %s (use --download)' % gpkg)
+        print('NHD HU4 %s from %s' % (hu4, gpkg))
+        written += load_nhdh(gpkg, hu4, d, a.db)
     elif a.kind == 'nhn':
         unit = a.unit.upper()
         if not re.fullmatch(r'\d{2}[A-Z]{2}\d{3}', unit):
