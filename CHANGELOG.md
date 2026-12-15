@@ -2,6 +2,17 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-15: **geomap: Mexico hydrography `inegi_*` + loader `nhdplus_load.py inegi <RHnn>`.** USGS NHD stops at the
+  border (NHDPlus HR has only the Mexican land draining to the US), so Mexico comes from INEGI's Red Hidrográfica
+  escala 1:50 000 edición 2.0 (2010; one zip per Región Hidrológica RH01..RH37, ~3.6 GB, found through the JavaScript
+  download tab of inegi.org.mx/temas/hidrografia; the 158 per-cuenca zips hold the same folders). Tables
+  `inegi_subbasin` (subc), `inegi_flowline` (hl; stored start point for the downstream walk), `inegi_drain_point` (dr),
+  `inegi_waterbody` (ha; key cve_subc + idbd), `inegi_place_name` (to: rivers, lakes, cenotes, springs). Geographic
+  GRS80, stored SRID 4326 as is. Test first: unit_test@GeomapInegi.sql (5) failed without the tables; all 28 geomap
+  tests pass. RH32 checked in a throwaway database: 2 sub-basins, 3,516 lines (2,812 continue into another line; the
+  rest reach the sea or karst sinks), 3,491 reach a drainage point, 2,575 water bodies, 186 names; a canal's point
+  matches its published degree-minute-second position. Tables created live (binlog off); the 37 regions loaded the same day.
+
 - 2026-12-14: **geomap `nhd_flowline_vaa.wb_area_type` VARCHAR(20) -> VARCHAR(40).** NHDPlus V2 VPUs 10L and 17 carry
   WBAreaType 'Area of Complex Channels' (24 characters); strict mode refused it and both VAA loads stopped partway
   (78,149 of 10L's and 11,516 of 17's rows in). Test first: unit_test@GeomapHydro.sql TEST 7 failed, all 23 geomap tests

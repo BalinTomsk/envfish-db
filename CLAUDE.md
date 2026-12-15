@@ -703,7 +703,10 @@ binary log — the droplet's IO thread would otherwise copy them into its relay 
   not loaded). Alaska outside NHDPlus HR: `nhdh_flowline`, `nhdh_flow`, `nhdh_waterbody`, `nhdh_feature` (plain USGS NHD
   High Resolution per HU4, keyed by NHD permanent identifier; `hu8` generated from the reach code, so a reader can prefer
   the HR rows of the 28 HU8 units that have both; Alaska's NHD VAA is empty and not loaded; 1907 also takes in the
-  Canadian Yukon headwaters, which NHN covers too). Shapes 2-D, SRID 4326,
+  Canadian Yukon headwaters, which NHN covers too). Mexico: `inegi_subbasin`, `inegi_flowline`, `inegi_drain_point`,
+  `inegi_waterbody`, `inegi_place_name` (INEGI Red Hidrográfica 1:50 000 ed. 2.0, per Región Hidrológica RH01..RH37;
+  lines connect end -> start, `inegi_flowline_start` is indexed for the walk; lines have no names, the toponimia points
+  do; water bodies keyed (cve_subc, idbd) as one lake can be in two sub-basins). Shapes 2-D, SRID 4326,
   'axis-order=long-lat'. Readers must go through functions / procedures (none written yet).
 - Build: `tablespace_local.sql` once, then `build.cmd <host> <user> geomap`. A rebuild reloads from the source files.
 - Loader: `../envmap/load/nhdplus_load.py vpu <VPU> --download` (EPA NHDPlus V2.1 NHDSnapshot / NHDPlusCatchment /
@@ -714,9 +717,10 @@ binary log — the droplet's IO thread would otherwise copy them into its relay 
   and parts of 1905-1908): pass the 8 digits; the rest of Alaska has no NHDPlus HR) and `nhdplus_load.py chn <work unit> --download` (NRCan
   `chn_rhc_<unit>.zip` GeoPackage -> chn_*) and `nhdplus_load.py nhn <unit> --download` (NRCan GeoBase NHN shapefiles
   `nhn_rhn_<unit>_shp_en.zip` -> nhn_*) and `nhdplus_load.py nhd <HU4> --download` (USGS NHD_H_<HU4>_HU4_GPKG ->
-  nhdh_*); `--db geomap` is the default.
+  nhdh_*) and `nhdplus_load.py inegi <RHnn> --download` (INEGI `region_hidrografica/<upc>_s.zip`, upc 702825006975 +
+  region -> inegi_*); `--db geomap` is the default.
   03S + WBD 03 are ~830 MB at full resolution (`--simplify(-catchment) 0.0002` cuts it a lot).
-- Tests: `geomap/UNIT_TESTS` (GeomapHydro, GeomapSchema, GeomapChn, GeomapNhn, GeomapNhdh; harness copied from envmap, `config.ini` local and
+- Tests: `geomap/UNIT_TESTS` (GeomapHydro, GeomapSchema, GeomapChn, GeomapNhn, GeomapNhdh, GeomapInegi; harness copied from envmap, `config.ini` local and
   gitignored). SRID 4326 stores radians: compare coordinates within a tolerance (-63.9 reads back -63.89999999999999).
 
 ## Changelog
