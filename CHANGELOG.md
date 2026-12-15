@@ -2,6 +2,15 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-14: **envmap `park` loaded: US (PAD-US 4.1) and Canada (CPCAD).** Applied on mysql-local envmap with the
+  binlog on and replicated to the droplet; counts and area sums identical on both copies. CPCAD: 21,504 land zones
+  (STATUS <> 0, BIOME T) in all 13 provinces / territories, 1,419,364 km2 (`park_load.py cpcad`, 153 MB script, 56 s).
+  PAD-US: 296,425 Fee parcels of 55 states / territories (MP has none) merged into 242,506 parks, 4,936,246 km2
+  (`park_load.py padus --state ALL`, 486 MB script, 255 s); Alaska needed the native-JSON fetch from #148. Neither
+  envmap.ibd grew (local 5,236 MB, droplet 5,216 MB): the parks filled the space the geomap move freed. The droplet's
+  volume-envmap was resized to 20 GB (DigitalOcean, by the owner) and its ext4 grown online (`resize2fs /dev/sdb`):
+  14 GB free after the load. Scripts and cached pages: F:\parks\cpcad, F:\parks\padus.
+
 - 2026-12-14: **geomap: the NHDPlus / WBD modelling tables move out of envmap, CTRL only.** New MySQL database
   `geomap` (`mysql/geomap/`: script0, script01_createTable, tablespace_local, build / generate cmd, UNIT_TESTS GeomapHydro
   6 + GeomapSchema 1) holds `nhd_flowline`, `nhd_catchment`, `nhd_plusflow`, `nhd_flowline_vaa` and `wbd_huc` in its own
