@@ -162,7 +162,7 @@ CREATE TABLE nhd_flowline_vaa
     div_da_sq_km        DOUBLE        NULL,
     tidal               TINYINT       NULL,
     tot_ma              DOUBLE        NULL,
-    wb_area_type        VARCHAR(20)   NULL,
+    wb_area_type        VARCHAR(40)   NULL,
     path_time_ma        DOUBLE        NULL,
     hw_node_sq_km       DOUBLE        NULL,
     max_elev_raw_cm     DOUBLE        NULL,

@@ -2,6 +2,12 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-14: **geomap `nhd_flowline_vaa.wb_area_type` VARCHAR(20) -> VARCHAR(40).** NHDPlus V2 VPUs 10L and 17 carry
+  WBAreaType 'Area of Complex Channels' (24 characters); strict mode refused it and both VAA loads stopped partway
+  (78,149 of 10L's and 11,516 of 17's rows in). Test first: unit_test@GeomapHydro.sql TEST 7 failed, all 23 geomap tests
+  pass after. Applied live (`ALTER ... ALGORITHM=INPLACE, LOCK=NONE`, binlog off) and both VAA scripts re-run (upserts).
+  The rest of the national V2 load (26 VPUs) finished without errors.
+
 - 2026-12-14: **geomap: plain NHD High Resolution tables `nhdh_*` for Alaska + loader `nhdplus_load.py nhd <HU4>`.**
   Alaska has NHDPlus HR only for 28 HU8 units, so the whole state's plain USGS NHD (8 HU4 GeoPackages, 1901-1903 and
   1905-1909 (WBD has no 1904), 5.8 GB, Dec 2023 / Jan 2024) goes to `nhdh_flowline`, `nhdh_flow` (NHDFlow links;
