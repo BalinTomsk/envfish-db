@@ -2,7 +2,7 @@
 
   python -I park_load.py padus --state MT [--state ID ...] [--workdir F:\\parks] [--simplify DEG] [--db envmap]
                                [--apply docker:mysql-local]
-  python -I park_load.py cpcad [--province ON ...] [--marine] [--workdir F:\\parks] [--simplify DEG] [--db envmap]
+  python -I park_load.py cpcad [--province ON ...] [--marine | --marine-only] [--workdir F:\\parks] [--simplify DEG] [--db envmap]
                                [--apply docker:mysql-local]
 
 Sources (public ArcGIS REST layers, read as Esri JSON in the layer's own spatial reference and reprojected to WGS 84
@@ -16,6 +16,12 @@ lon/lat here with pyproj, paged; every page is kept in
          LOC / DIST local, TRIB tribal, PVT / NGO private; UNK / JNT / DESG use Own_Type the same way, else
          other); park_manager = Mang_Name decoded; park_iucn Ia..VI (others NULL); park_year = Date_Est when it is a
          year; park_area_sq_km = sum of GIS_Acres.
+  noaampa NOAA Marine Protected Areas Inventory 2024 (US marine protected areas, IUCN-categorised; PAD-US's own
+         Marine class is only in its geodatabase download), NOAA's public feature service
+         https://services2.arcgis.com/C8EMgrsFcRFL6LrL/arcgis/rest/services/NOAA_MPA_Inventory_2023/FeatureServer/0
+         One row per Site_ID; park_state from State (ASM / PRI / US-VI ... folded to AS / PR / VI); park_level from
+         Gov_Level (Territorial = state, Partnership = other); park_type = Design; park_iucn = IUCNcat; park_year
+         Estab_Yr; park_area_sq_km = AreaKm; park_manager = Mgmt_Agen; park_url = URL.
   cpcad  ECCC CPCAD (Canadian Protected and Conserved Areas Database), layer "Protected and conserved area"
          https://maps-cartes.ec.gc.ca/arcgis/rest/services/CWS_SCF/CPCAD/MapServer/0
          One row per ZONE_ID (park_source_id). Delisted zones (STATUS 0) are skipped; marine zones (BIOME M) only
@@ -51,6 +57,9 @@ from envmap_sql import Raw, SqlWriter, apply, geom_sql
 
 PADUS = 'https://edits.nationalmap.gov/arcgis/rest/services/PAD-US/PAD_US_4_1/MapServer/0'
 CPCAD = 'https://maps-cartes.ec.gc.ca/arcgis/rest/services/CWS_SCF/CPCAD/MapServer/0'
+NOAAMPA = 'https://services2.arcgis.com/C8EMgrsFcRFL6LrL/arcgis/rest/services/NOAA_MPA_Inventory_2023/FeatureServer/0'
+MPA_STATE = {'ASM': 'AS', 'PRI': 'PR', 'US-VI': 'VI', 'US-GU': 'GU', 'US-MP': 'MP', 'US-AS': 'AS', 'US-PR': 'PR'}
+MPA_LEVEL = {'federal': 'federal', 'state': 'state', 'territorial': 'state', 'local': 'local', 'tribal': 'tribal'}
 UA = 'envmap-loader/1.0 (FishFind envfish-db)'   # the PAD-US server refuses urllib's default User-Agent
 PAGE = 200                       # features per request: polygons are big, smaller pages time out less
 START = PAGE                     # page size each feature list starts with (--page)
@@ -100,12 +109,16 @@ def domains(url):
 
 
 _TR = {}
+_OID = {}
 
 
 def layer_crs(url):
-    """(transformer to WGS 84 lon/lat or None, metres per unit flag) of the layer's own spatial reference."""
+    """(transformer to WGS 84 lon/lat or None, metres per unit flag) of the layer's own spatial reference; also notes
+    the layer's object-id field (OBJECTID, FID, ...) for the paging order."""
     if url not in _TR:
-        sr = get_json(url, {'f': 'json'}).get('extent', {}).get('spatialReference', {})
+        meta = get_json(url, {'f': 'json'})
+        _OID[url] = meta.get('objectIdField') or 'OBJECTID'
+        sr = meta.get('extent', {}).get('spatialReference', {})
         wkid = sr.get('latestWkid') or sr.get('wkid') or 4326
         crs = pyproj.CRS.from_user_input(wkid if wkid != 102100 else 3857)
         tr = None if crs.to_epsg() == 4326 else pyproj.Transformer.from_crs(crs, 4326, always_xy=True)
@@ -161,7 +174,7 @@ def features(url, where, simplify, pages_dir, tag, start=None):
                 with open(cache, encoding='utf-8') as f:
                     d = json.load(f)
             else:
-                params = {'where': where, 'outFields': '*', 'f': 'json', 'orderByFields': 'OBJECTID',
+                params = {'where': where, 'outFields': '*', 'f': 'json', 'orderByFields': _OID[url],
                           'resultOffset': offset, 'resultRecordCount': size, 'returnGeometry': 'true'}
                 if coarse:
                     params['maxAllowableOffset'] = coarse * 111320 if metric else coarse
@@ -273,40 +286,76 @@ def load_padus(states, simplify, pages_dir, w):
         print('  %s: %d parks' % (st, len(groups)), flush=True)
 
 
-def load_cpcad(provinces, marine, simplify, pages_dir, w):
+def load_cpcad(provinces, marine, simplify, pages_dir, w, marine_only=False):
+    """Land zones (BIOME T) per province, and with `marine` the marine zones (BIOME M) in their own pass and page cache
+    (cpcad_m_<LOC>): marine zones sit in province LOCs too (QC 492, BC 199, PE 67 in Dec 2025) and in the marine
+    bioregions LOC 14..21, which have no park_state."""
     locs = [k for k, v in CA_LOC.items() if v in provinces] if provinces else list(CA_LOC)
-    if marine and not provinces:
-        locs += list(range(14, 21))
-    for loc in locs:
-        where = 'LOC = %d AND STATUS <> 0' % loc + ('' if marine else " AND BIOME = 'T'")
-        n = 0
-        for p, g in features(CPCAD, where, simplify, pages_dir, 'cpcad_%02d' % loc):
-            g = polygonal(g, simplify)
-            name = cut(p.get('NAME_E') or p.get('NAME_F'), 255)
-            if g is None or not name or p.get('ZONE_ID') is None:
-                continue
-            level = 'local' if p.get('OWNER_TYPE') == 3 else CPCAD_GOV_LEVEL.get(p.get('GOV_TYPE'), 'other')
-            iucn = p.get('IUCN_CAT')
-            area = p.get('O_AREA_HA')
-            w.add({'park_country': 'CA', 'park_state': CA_LOC.get(loc), 'park_states': None, 'park_name': name,
-                   'park_type': cut(p.get('TYPE_E'), 100), 'park_level': level,
-                   'park_manager': cut(p.get('MGMT_E'), 255),
-                   'park_iucn': IUCN[iucn - 1] if isinstance(iucn, int) and 1 <= iucn <= 7 else None,
-                   'park_year': year(p.get('ESTYEAR')) or year(p.get('QUALYEAR')),
-                   'park_area_sq_km': round(float(area) / 100, 4) if area not in (None, '') else None,
-                   'park_url': None, 'park_source': 'CPCAD', 'park_source_id': str(int(p['ZONE_ID'])),
-                   'park_shape': Raw(geom_sql(g))})
-            n += 1
-        print('  LOC %d (%s): %d zones' % (loc, CA_LOC.get(loc, 'marine'), n), flush=True)
+    passes = ([] if marine_only else [('T', locs, 'cpcad_%02d')])
+    if marine or marine_only:
+        passes.append(('M', locs + ([] if provinces else list(range(14, 22))), 'cpcad_m_%02d'))
+    for biome, loc_list, tag in passes:
+        for loc in loc_list:
+            load_cpcad_loc(loc, biome, simplify, pages_dir, tag % loc, w)
+
+
+def load_cpcad_loc(loc, biome, simplify, pages_dir, tag, w):
+    where = "LOC = %d AND STATUS <> 0 AND BIOME = '%s'" % (loc, biome)
+    n = 0
+    for p, g in features(CPCAD, where, simplify, pages_dir, tag):
+        g = polygonal(g, simplify)
+        name = cut(p.get('NAME_E') or p.get('NAME_F'), 255)
+        if g is None or not name or p.get('ZONE_ID') is None:
+            continue
+        level = 'local' if p.get('OWNER_TYPE') == 3 else CPCAD_GOV_LEVEL.get(p.get('GOV_TYPE'), 'other')
+        iucn = p.get('IUCN_CAT')
+        area = p.get('O_AREA_HA')
+        w.add({'park_country': 'CA', 'park_state': CA_LOC.get(loc), 'park_states': None, 'park_name': name,
+               'park_type': cut(p.get('TYPE_E'), 100), 'park_level': level,
+               'park_manager': cut(p.get('MGMT_E'), 255),
+               'park_iucn': IUCN[iucn - 1] if isinstance(iucn, int) and 1 <= iucn <= 7 else None,
+               'park_year': year(p.get('ESTYEAR')) or year(p.get('QUALYEAR')),
+               'park_area_sq_km': round(float(area) / 100, 4) if area not in (None, '') else None,
+               'park_url': None, 'park_source': 'CPCAD', 'park_source_id': str(int(p['ZONE_ID'])),
+               'park_shape': Raw(geom_sql(g))})
+        n += 1
+    print('  LOC %d (%s) %s: %d zones' % (loc, CA_LOC.get(loc, 'marine region'), 'marine' if biome == 'M' else 'land', n),
+          flush=True)
+
+
+def load_noaampa(simplify, pages_dir, w):
+    """NOAA Marine Protected Areas Inventory (IUCN-categorised MPAs), one row per Site_ID."""
+    n = 0
+    for p, g in features(NOAAMPA, '1=1', simplify, pages_dir, 'noaampa'):
+        g = polygonal(g, simplify)
+        name = cut(p.get('Site_Name'), 255)
+        if g is None or not name or not p.get('Site_ID'):
+            continue
+        st = [MPA_STATE.get(x.strip().upper(), x.strip().upper()) for x in str(p.get('State') or '').replace('/', ',').split(',') if x.strip()]
+        st = [x for x in st if x in US_STATES]
+        iucn = cut(p.get('IUCNcat'), 3)
+        area = p.get('AreaKm')
+        w.add({'park_country': 'US', 'park_state': st[0] if len(st) == 1 else None,
+               'park_states': ','.join(st) if len(st) > 1 else None, 'park_name': name,
+               'park_type': cut(p.get('Design'), 100),
+               'park_level': MPA_LEVEL.get(str(p.get('Gov_Level') or '').strip().lower(), 'other'),
+               'park_manager': cut(p.get('Mgmt_Agen'), 255),
+               'park_iucn': iucn if iucn in IUCN else None, 'park_year': year(p.get('Estab_Yr')),
+               'park_area_sq_km': round(float(area), 4) if isinstance(area, (int, float)) and area >= 0 else None,
+               'park_url': cut(p.get('URL'), 512), 'park_source': 'NOAAMPA', 'park_source_id': cut(p['Site_ID'], 64),
+               'park_shape': Raw(geom_sql(g))})
+        n += 1
+    print('  NOAA MPA: %d sites' % n, flush=True)
 
 
 def main():
     global START
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('source', choices=('padus', 'cpcad'))
+    ap.add_argument('source', choices=('padus', 'cpcad', 'noaampa'))
     ap.add_argument('--state', action='append', default=[], help='padus: state code, repeatable; ALL = every state')
     ap.add_argument('--province', action='append', default=[], help='cpcad: province code, repeatable (default all)')
     ap.add_argument('--marine', action='store_true', help='cpcad: also marine zones')
+    ap.add_argument('--marine-only', action='store_true', help='cpcad: only marine zones')
     ap.add_argument('--simplify', type=float, default=0.0001)
     ap.add_argument('--page', type=int, default=PAGE, help='features per request at the start (it grows back to %d)' % PAGE)
     ap.add_argument('--workdir', default=r'F:\parks')
@@ -321,17 +370,21 @@ def main():
         if not states or set(states) - set(US_STATES):
             raise SystemExit('--state: one or more of %s, or ALL' % ' '.join(US_STATES))
         tag = 'all' if len(states) > 3 else '_'.join(states)
-    else:
+    elif a.source == 'cpcad':
         provs = [p.upper() for p in a.province]
         if set(provs) - set(CA_LOC.values()):
             raise SystemExit('--province: one or more of %s' % ' '.join(CA_LOC.values()))
-        tag = '_'.join(provs) if provs else 'all'
+        tag = ('_'.join(provs) if provs else 'all') + ('_marine' if a.marine_only else '_with_marine' if a.marine else '')
+    else:
+        tag = 'all'
     out = os.path.join(d, 'ENVMAP_WRITE_park_%s_%s.sql' % (a.source, tag))
     w = SqlWriter(out, a.db, 'park', COLS, keys={'park_source', 'park_source_id'})
     if a.source == 'padus':
         load_padus(states, a.simplify, os.path.join(d, 'pages'), w)
+    elif a.source == 'cpcad':
+        load_cpcad(provs, a.marine, a.simplify, os.path.join(d, 'pages'), w, a.marine_only)
     else:
-        load_cpcad(provs, a.marine, a.simplify, os.path.join(d, 'pages'), w)
+        load_noaampa(a.simplify, os.path.join(d, 'pages'), w)
     print('park rows: %d\nwritten: %s' % (w.close(), out))
     if a.apply:
         apply([out], a.apply)
