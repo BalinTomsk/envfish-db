@@ -2,6 +2,18 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-14: **geomap: National Hydro Network tables `nhn_*` + loader `nhdplus_load.py nhn <unit>`.** Canada outside
+  the CHN: NRCan GeoBase NHN per work unit (1,501 units, 52.7 GB of shapefiles, mostly 2019-2020): `nhn_work_unit`,
+  `nhn_flow` (network linear flow, from / to junction), `nhn_junction`, `nhn_waterbody` (lake / river CGNDB ids),
+  `nhn_obstacle` (obstacle + man-made layers of every dimension: falls, rapids, rocks, dams). NID as BINARY(16). NHN
+  has no catchments or VAA. Banks, delimiters, littoral, islands, single-line watercourses, events and toponymy are
+  not loaded. Test first: unit_test@GeomapNhn.sql (5) failed without the tables, passes with them; all 17 geomap tests
+  pass. 02LB000 checked in a throwaway database: 16,192 flows, 16,968 junctions (every flow end found), 15,351 flows
+  reach a next flow, 1,579 waterbodies, 92 obstacles. Tables created live in geomap (binlog off); the units the CHN
+  covers are skipped; national load started the same day (1,301 units; 33 skipped). Malformed NHN ids in the source
+  (01AD000: two junction ids ending in 'X') no longer stop a unit: a feature with a bad own id is skipped, a bad junction
+  reference is stored NULL, and the ids are listed in the unit's log.
+
 - 2026-12-14: **geomap: Canadian Hydrospatial Network tables `chn_*` + loader `nhdplus_load.py chn <unit>`.** NRCan's
   CHN (high-resolution network from the HRDEM, replacing the NHN) per work unit: `chn_work_unit`, `chn_flowline`,
   `chn_flowline_vaa` (to_flowline_id = next reach downstream, NHDPlus-style hydro_seq / level path / arbolate sums),

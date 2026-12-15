@@ -23,6 +23,11 @@ chn  one Canadian Hydrospatial Network work unit (01DM000 ...) from NRCan
      (ftp.maps.canada.ca/pub/nrcan_rncan/vector/chn_rhc/workunit_unitetravail/chn_rhc_<unit>.zip, one GeoPackage),
      read with sqlite3: work_unit, flowline, flowline_vaa, catchment, waterbody, hydrolocation -> chn_* (UUID ids as
      BINARY(16)). Work files in <workdir>\\chn_<unit>.
+nhn  one National Hydro Network work unit (02LB000 ...) from NRCan GeoBase
+     (ftp.maps.canada.ca/pub/nrcan_rncan/vector/geobase_nhn_rhn/shp_en/<2 digits>/nhn_rhn_<unit>_shp_en.zip,
+     shapefiles): WORKUNIT_LIMIT_2, HN_NLFLOW_1, HN_HYDROJUNCT_0, HD_WATERBODY_2, HD_OBSTACLE_0/1/2 + HD_MANMADE_0/1/2
+     -> nhn_work_unit, nhn_flow, nhn_junction, nhn_waterbody, nhn_obstacle (NID as BINARY(16)). Work files in
+     <workdir>\\nhn_<unit>.
 wbd  one Watershed Boundary Dataset HU2 region (01 .. 22) from the USGS National Map staged products
      (WBD_<HU2>_HU2_Shape.zip: WBDHU2 .. WBDHU16 shapefiles) -> wbd_huc, every level kept by --levels.
 
@@ -766,9 +771,148 @@ def load_chn(gpkg, unit, d, db, simplify):
     return written
 
 
+# ---------------------------------------------------------------------------------------------------- NHN (Canada)
+NHN_URL = 'https://ftp.maps.canada.ca/pub/nrcan_rncan/vector/geobase_nhn_rhn/shp_en/%s/nhn_rhn_%s_shp_en.zip'
+HEX32 = re.compile(r'^[0-9a-fA-F]{32}$')
+BAD_NIDS = []                                   # malformed ids seen (01AD000 has '...40cX'): reported, stored NULL
+
+
+def nid_sql(v):
+    """An NHN 32-hex feature id -> Raw UNHEX('...') (BINARY(16)), or None (empty or malformed; malformed ones are
+    collected in BAD_NIDS: a feature whose own id is bad is skipped, a bad junction reference is stored NULL)."""
+    if v in (None, ''):
+        return None
+    v = str(v).strip()
+    if not v:
+        return None
+    if not HEX32.match(v):
+        BAD_NIDS.append(v[:60])
+        return None
+    return Raw("UNHEX('%s')" % v.lower())
+
+
+def nhn_layer(src, suffix):
+    """The one shapefile of the unit whose name ends with _<suffix>.shp, or None when the unit has no such layer."""
+    hits = []
+    for d, _, files in os.walk(src):
+        hits += [os.path.join(d, f) for f in files if f.lower().endswith('_' + suffix.lower() + '.shp')]
+    if len(hits) > 1:
+        raise SystemExit('expected one *_%s.shp under %s, found %d' % (suffix, src, len(hits)))
+    return hits[0] if hits else None
+
+
+def load_nhn(src, unit, d, db):
+    written = []
+    common = ('VALDATE', 'ACQTECH', 'DATASETNAM', 'ACCURACY', 'PROVIDER', 'METACOVER', 'GEONAMEDB', 'IDDATE', 'NAMEDATE')
+
+    def layer(suffix, tbl, cols, row_of, shape_col, w=None):
+        path = nhn_layer(src, suffix)
+        if path is None:
+            print('  %-18s not in this unit' % suffix)
+            return w
+        r = reader(path)
+        rec = Rec([f[0] for f in r.fields[1:]])
+        own = w is None
+        if own:
+            out = os.path.join(d, 'ENVMAP_WRITE_%s_%s.sql' % (tbl, unit))
+            w = SqlWriter(out, db, tbl, cols, keys={cols[0]}, binlog=False)
+            written.append(out)
+        before, skipped = w.rows, 0
+        for v, g in shapes(r):
+            if g is None or g.is_empty:
+                skipped += 1
+                continue
+            for n in common:
+                rec.get(v, n)
+            row = row_of(rec, v)
+            if row is None:
+                skipped += 1
+                continue
+            row[shape_col] = Raw(geom_sql(g))
+            w.add(row)
+        report('%s (%s)' % (tbl, suffix), rec, w.rows - before, skipped, 'no geometry or malformed id')
+        if own:
+            w.close()
+        return w
+
+    def base(rec, v, key='NID'):
+        nid = nid_sql(rec.get(v, key, kind='str'))
+        return None if nid is None else {'nid': nid, 'work_unit_code': unit}
+
+    def wu(rec, v):
+        prov = [rec.get(v, 'PROVCD_%d' % i, kind='str') for i in range(1, 5)]
+        return {'work_unit_code': unit, 'provinces': ','.join(x for x in prov if x) or None,
+                'edition': rec.get(v, 'EDITION', kind='str'), 'version': rec.get(v, 'VERSION', kind='str'),
+                'valdate': rec.get(v, 'VALDATE', kind='str')}
+    layer('WORKUNIT_LIMIT_2', 'nhn_work_unit',
+          ['work_unit_code', 'provinces', 'edition', 'version', 'valdate', 'nhn_work_unit_shape'], wu,
+          'nhn_work_unit_shape')
+
+    def flow(rec, v):
+        r = base(rec, v)
+        if r:
+            r.update({'flow_type': rec.get(v, 'TYPE', kind='int'), 'direction': rec.get(v, 'DIRECTION', kind='int'),
+                      'isolated': rec.get(v, 'ISOLATED', kind='int'), 'priority': rec.get(v, 'PRIORITY', kind='int'),
+                      'from_junction': nid_sql(rec.get(v, 'FROM_JUNCT', kind='str')),
+                      'to_junction': nid_sql(rec.get(v, 'TO_JUNCT', kind='str')),
+                      'name_id_1': rec.get(v, 'NAMEID_1', kind='str'), 'name_1': rec.get(v, 'NAME_1', kind='str'),
+                      'name_id_2': rec.get(v, 'NAMEID_2', kind='str'), 'name_2': rec.get(v, 'NAME_2', kind='str'),
+                      'valdate': rec.get(v, 'VALDATE', kind='str'), 'accuracy': rec.get(v, 'ACCURACY', kind='int')})
+        return r
+    layer('HN_NLFLOW_1', 'nhn_flow',
+          ['nid', 'work_unit_code', 'flow_type', 'direction', 'isolated', 'priority', 'from_junction', 'to_junction',
+           'name_id_1', 'name_1', 'name_id_2', 'name_2', 'valdate', 'accuracy', 'nhn_flow_shape'], flow, 'nhn_flow_shape')
+
+    def junction(rec, v):
+        r = base(rec, v)
+        if r:
+            r['junction_type'] = rec.get(v, 'TYPE', kind='int')
+        return r
+    layer('HN_HYDROJUNCT_0', 'nhn_junction', ['nid', 'work_unit_code', 'junction_type', 'nhn_junction_shape'],
+          junction, 'nhn_junction_shape')
+
+    def waterbody(rec, v):
+        r = base(rec, v)
+        if r:
+            r.update({'definition': rec.get(v, 'DEFINITION', kind='int'), 'type_text': rec.get(v, 'TYPE_TEXT', kind='str'),
+                      'permanency': rec.get(v, 'PERMANENCY', kind='int'), 'isolated': rec.get(v, 'ISOLATED', kind='int'),
+                      'lake_id_1': rec.get(v, 'LAKEID_1', kind='str'), 'lake_name_1': rec.get(v, 'LAKENAME_1', kind='str'),
+                      'lake_id_2': rec.get(v, 'LAKEID_2', kind='str'), 'lake_name_2': rec.get(v, 'LAKENAME_2', kind='str'),
+                      'river_id_1': rec.get(v, 'RIVID_1', kind='str'), 'river_name_1': rec.get(v, 'RIVNAME_1', kind='str'),
+                      'river_id_2': rec.get(v, 'RIVID_2', kind='str'), 'river_name_2': rec.get(v, 'RIVNAME_2', kind='str'),
+                      'valdate': rec.get(v, 'VALDATE', kind='str')})
+        return r
+    layer('HD_WATERBODY_2', 'nhn_waterbody',
+          ['nid', 'work_unit_code', 'definition', 'type_text', 'permanency', 'isolated', 'lake_id_1', 'lake_name_1',
+           'lake_id_2', 'lake_name_2', 'river_id_1', 'river_name_1', 'river_id_2', 'river_name_2', 'valdate',
+           'nhn_waterbody_shape'], waterbody, 'nhn_waterbody_shape')
+
+    ocols = ['nid', 'work_unit_code', 'source_layer', 'geom_dim', 'obstacle_type', 'type_text', 'status', 'name_id_1',
+             'name_1', 'valdate', 'nhn_obstacle_shape']
+    out = os.path.join(d, 'ENVMAP_WRITE_nhn_obstacle_%s.sql' % unit)
+    w = SqlWriter(out, db, 'nhn_obstacle', ocols, keys={'nid'}, binlog=False)
+    written.append(out)
+    for src_layer, prefix in (('obstacle', 'HD_OBSTACLE'), ('manmade', 'HD_MANMADE')):
+        for dim in (0, 1, 2):
+            def obstacle(rec, v, src_layer=src_layer, dim=dim):
+                r = base(rec, v)
+                if r:
+                    rec.get(v, 'NAMEID_2'), rec.get(v, 'NAME_2')
+                    r.update({'source_layer': src_layer, 'geom_dim': dim, 'obstacle_type': rec.get(v, 'TYPE', kind='int'),
+                              'type_text': rec.get(v, 'TYPE_TEXT', kind='str'), 'status': rec.get(v, 'STATUS', kind='int'),
+                              'name_id_1': rec.get(v, 'NAMEID_1', kind='str'), 'name_1': rec.get(v, 'NAME_1', kind='str'),
+                              'valdate': rec.get(v, 'VALDATE', kind='str')})
+                return r
+            layer('%s_%d' % (prefix, dim), 'nhn_obstacle', ocols, obstacle, 'nhn_obstacle_shape', w)
+    w.close()
+    if BAD_NIDS:
+        print('  %d malformed NHN ids stored NULL / rows skipped: %s' % (len(BAD_NIDS), ', '.join(BAD_NIDS[:5])))
+    return written
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('kind', choices=('vpu', 'wbd', 'hr', 'chn'))
+    ap.add_argument('kind', choices=('vpu', 'wbd', 'hr', 'chn', 'nhn'))
     ap.add_argument('unit', help='VPU (03S), HU2 region (03), HU4 for hr (0420) or CHN work unit (01DM000)')
     ap.add_argument('--workdir', default=r'F:\nhdplus')
     ap.add_argument('--download', action='store_true')
@@ -860,6 +1004,17 @@ def main():
             raise SystemExit('missing %s (use --download)' % gpkg)
         print('CHN work unit %s from %s' % (unit, gpkg))
         written += load_chn(gpkg, unit, d, a.db, a.simplify_catchment)
+    elif a.kind == 'nhn':
+        unit = a.unit.upper()
+        if not re.fullmatch(r'\d{2}[A-Z]{2}\d{3}', unit):
+            raise SystemExit('NHN work unit is like 02LB000')
+        d = os.path.join(a.workdir, 'nhn_' + unit)
+        src = os.path.join(d, 'files')
+        if a.download:
+            arc = fetch(NHN_URL % (unit[:2], unit.lower()), os.path.join(d, 'nhn_rhn_%s_shp_en.zip' % unit.lower()))
+            extract(arc, src)
+        print('NHN work unit %s from %s' % (unit, src))
+        written += load_nhn(src, unit, d, a.db)
     else:
         hu2 = a.unit.zfill(2)
         if not re.fullmatch(r'\d{2}', hu2):

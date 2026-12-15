@@ -410,3 +410,134 @@ CREATE TABLE chn_hydrolocation
     KEY IX_chn_hydrolocation_station (station_id),
     SPATIAL INDEX SIDX_chn_hydrolocation (chn_hydrolocation_shape)
 ) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ============================================================================================================
+-- National Hydro Network (NHN / RHN, GeoBase, Natural Resources Canada, 2026-12-14). geomap only: Canada's 1:50 000
+--   hydrography per work unit (02LB000), the coverage outside the units the CHN has released (chn_*). Unlike NHDPlus
+--   and the CHN it has no catchments and no VAA: the network is nhn_flow lines joined at nhn_junction points
+--   (from_junction / to_junction), so a walk downstream follows to_junction -> the next flow's from_junction.
+--   nid: NHN's 32-hex feature id as BINARY(16) (UNHEX / LOWER(HEX())). work_unit_code: the unit a row came from (upper
+--   case), so one unit reloads on its own. Names: the CGNDB key (name_id_1 / lake_id_1 / river_id_1, 32 hex) and the
+--   name as published. Shapes: NAD83(CSRS) lon/lat with Z in the files, stored 2-D SRID 4326.
+--   valdate: NHN's validation date text (YYYY, YYYYMM or YYYYMMDD) kept as published.
+-- ============================================================================================================
+
+-- ------------------------------------------------------------------------------------------------------------
+-- nhn_work_unit: the work unit outline (WORKUNIT_LIMIT_2). provinces: PROVCD_1..4 joined with ','.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE nhn_work_unit
+(
+    work_unit_code       VARCHAR(10)   NOT NULL,
+    provinces            VARCHAR(20)   NULL,
+    edition              VARCHAR(10)   NULL,
+    version              VARCHAR(10)   NULL,
+    valdate              VARCHAR(8)    NULL,
+    nhn_work_unit_shape  GEOMETRY      NOT NULL SRID 4326,
+    nhn_work_unit_stamp  DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_nhn_work_unit PRIMARY KEY (work_unit_code),
+    SPATIAL INDEX SIDX_nhn_work_unit (nhn_work_unit_shape)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- nhn_flow: network linear flow (HN_NLFLOW_1). flow_type: 1 observed, 2 inferred (through a waterbody), 3 constructed
+--   connector, ... direction: 1 = flows in digitizing order, -1 = unknown. priority: 1 primary, 2 secondary path.
+--   isolated: 1 = not connected to the network.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE nhn_flow
+(
+    nid                  BINARY(16)    NOT NULL,
+    work_unit_code       VARCHAR(10)   NOT NULL,
+    flow_type            SMALLINT      NULL,
+    direction            SMALLINT      NULL,
+    isolated             TINYINT       NULL,
+    priority             SMALLINT      NULL,
+    from_junction        BINARY(16)    NULL,
+    to_junction          BINARY(16)    NULL,
+    name_id_1            VARCHAR(40)   NULL,
+    name_1               VARCHAR(255)  NULL,
+    name_id_2            VARCHAR(40)   NULL,
+    name_2               VARCHAR(255)  NULL,
+    valdate              VARCHAR(8)    NULL,
+    accuracy             SMALLINT      NULL,
+    nhn_flow_shape       GEOMETRY      NOT NULL SRID 4326,
+    nhn_flow_stamp       DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_nhn_flow PRIMARY KEY (nid),
+    KEY IX_nhn_flow_unit (work_unit_code),
+    KEY IX_nhn_flow_from (from_junction),
+    KEY IX_nhn_flow_to (to_junction),
+    KEY IX_nhn_flow_name (name_id_1),
+    SPATIAL INDEX SIDX_nhn_flow (nhn_flow_shape)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- nhn_junction: hydro junctions (HN_HYDROJUNCT_0) where flows meet. junction_type: 1 network, 2 source, 3 sink,
+--   4 confluence, 5 delimiter, 6 interprovince / work-unit edge, 7 interoperability point (NHN specification).
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE nhn_junction
+(
+    nid                  BINARY(16)    NOT NULL,
+    work_unit_code       VARCHAR(10)   NOT NULL,
+    junction_type        SMALLINT      NULL,
+    nhn_junction_shape   POINT         NOT NULL SRID 4326,
+    nhn_junction_stamp   DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_nhn_junction PRIMARY KEY (nid),
+    KEY IX_nhn_junction_unit (work_unit_code, junction_type),
+    SPATIAL INDEX SIDX_nhn_junction (nhn_junction_shape)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- nhn_waterbody: HD_WATERBODY_2. definition / type_text: 4 Lake, 5 Reservoir, 6 Watercourse (double-line river), ...
+--   lake_id_1/2, river_id_1/2: CGNDB keys of the lake / river names the polygon carries.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE nhn_waterbody
+(
+    nid                  BINARY(16)    NOT NULL,
+    work_unit_code       VARCHAR(10)   NOT NULL,
+    definition           SMALLINT      NULL,
+    type_text            VARCHAR(40)   NULL,
+    permanency           SMALLINT      NULL,
+    isolated             TINYINT       NULL,
+    lake_id_1            VARCHAR(40)   NULL,
+    lake_name_1          VARCHAR(255)  NULL,
+    lake_id_2            VARCHAR(40)   NULL,
+    lake_name_2          VARCHAR(255)  NULL,
+    river_id_1           VARCHAR(40)   NULL,
+    river_name_1         VARCHAR(255)  NULL,
+    river_id_2           VARCHAR(40)   NULL,
+    river_name_2         VARCHAR(255)  NULL,
+    valdate              VARCHAR(8)    NULL,
+    nhn_waterbody_shape  GEOMETRY      NOT NULL SRID 4326,
+    nhn_waterbody_stamp  DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_nhn_waterbody PRIMARY KEY (nid),
+    KEY IX_nhn_waterbody_unit (work_unit_code, definition),
+    KEY IX_nhn_waterbody_lake (lake_id_1),
+    KEY IX_nhn_waterbody_river (river_id_1),
+    SPATIAL INDEX SIDX_nhn_waterbody (nhn_waterbody_shape)
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- nhn_obstacle: obstacles (HD_OBSTACLE_0/1/2: falls, rapids, rocks, ...) and man-made features (HD_MANMADE_0/1/2:
+--   dams, locks, wharves, ...) in one table. source_layer: 'obstacle' / 'manmade'; geom_dim: the layer's 0 point,
+--   1 line, 2 polygon. obstacle_type / type_text: NHN's code and text (obstacle 1 Falls, 2 Rapids, 4 Rocks; manmade
+--   1 Dam, ...). status: manmade operational status (-1 unknown).
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE nhn_obstacle
+(
+    nid                  BINARY(16)    NOT NULL,
+    work_unit_code       VARCHAR(10)   NOT NULL,
+    source_layer         VARCHAR(10)   NOT NULL,
+    geom_dim             TINYINT       NOT NULL,
+    obstacle_type        SMALLINT      NULL,
+    type_text            VARCHAR(40)   NULL,
+    status               SMALLINT      NULL,
+    name_id_1            VARCHAR(40)   NULL,
+    name_1               VARCHAR(255)  NULL,
+    valdate              VARCHAR(8)    NULL,
+    nhn_obstacle_shape   GEOMETRY      NOT NULL SRID 4326,
+    nhn_obstacle_stamp   DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_nhn_obstacle PRIMARY KEY (nid),
+    KEY IX_nhn_obstacle_unit (work_unit_code, source_layer, obstacle_type),
+    SPATIAL INDEX SIDX_nhn_obstacle (nhn_obstacle_shape),
+    CONSTRAINT CK_nhn_obstacle_source CHECK (source_layer IN ('obstacle', 'manmade')),
+    CONSTRAINT CK_nhn_obstacle_dim CHECK (geom_dim IN (0, 1, 2))
+) TABLESPACE = geomap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
