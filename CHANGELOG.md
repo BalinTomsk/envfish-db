@@ -2,6 +2,16 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-14: **geomap: NHDPlus HR loader (`nhdplus_load.py hr <HU4>`).** Reads the USGS NHDPlus HR GeoPackage of one
+  HU4 (`StagedProducts/Hydrography/NHDPlusHR/VPU/Current/GPKG/`, 233 units, 116 GB) with Python's sqlite3, so no GDAL:
+  GeoPackage blobs are decoded (GP header + envelope, then WKB, Z / M dropped). NHDFlowline, NHDPlusCatchment,
+  NHDPlusFlow and NHDPlusFlowlineVAA (elevation / slope included) fill the same four geomap tables as V2 with
+  `nhd_release` 'HR' and `vpu_id` = the HU4; comid / feature_id = NHDPlusID (14 digits, stored as REAL in the file,
+  exact). A flowline's waterbody is resolved from its WBArea_Permanent_Identifier to the NHDWaterbody / NHDArea
+  NHDPlusID. HR PlusFlow has no hydro-sequence / drainage-area columns (NULL). Scripts write with the binlog off.
+  `s3_keys` takes the bucket. Tested on HU4 2008 in a throwaway database (432 flowlines, 110 catchments, 170 links,
+  111 VAA; 155 links reach flowlines of the unit); national load into geomap started the same day.
+
 - 2026-12-14: **envmap `park`: marine areas (CPCAD marine + NOAA MPA Inventory).** `park_load.py cpcad --marine-only`
   loads CPCAD's BIOME M zones in their own pass and page cache (`cpcad_m_<LOC>`): marine zones sit in province LOCs
   too (QC 492, BC 199, PE 67) and in the marine regions LOC 14..21 (no park_state); `--marine` adds them to a land
