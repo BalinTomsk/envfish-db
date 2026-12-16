@@ -5465,3 +5465,48 @@ BEGIN
  UPDATE dbo.Users SET suspended=1 WHERE id=@id;
 END
 GO
+------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_spot_set_lake' AND type = 'P')
+    DROP PROCEDURE dbo.sp_spot_set_lake
+GO
+-- sp_spot_set_lake : sets dbo.Spot.lake_Id of the spots of ONE dataset from a JSON array [{"id": <spot_source_id>, "lake_id": <guid>}],
+-- for links worked out outside the database (the LIO fishing access points are matched to the NHN water-body polygons of the Ontario
+-- work database by ontario_spots/Link-LioSpotsByShape.ps1; production has no such shapes, so the result travels as JSON).
+-- Only spots with the given @source and a known id change; a lake that is not in dbo.Lake, a blank id and a malformed guid are
+-- skipped. A second run with the same JSON changes nothing; a different lake for the same id corrects the link.
+--
+-- Called from: ontario_spots/Link-LioSpotsByShape.ps1; nothing in the web app.
+-- Readers of the result: Resources/wfRiverViewer.aspx.cs GetFishPoints (via dbo.fn_lake_view_info 'fishspot').
+-- Covered by UNIT_TESTS/unit_test@SpotSetLake.sql.
+CREATE PROCEDURE dbo.sp_spot_set_lake
+    @source  varchar(16),
+    @json    nvarchar(max),
+    @updated int = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF NULLIF(LTRIM(RTRIM(@source)), '') IS NULL
+    BEGIN
+        RAISERROR ('sp_spot_set_lake: @source is required', 16, 1);
+        RETURN;
+    END;
+
+    SELECT LTRIM(RTRIM(x.id)) AS id, TRY_CONVERT(uniqueidentifier, x.lake_id) AS lake_id
+         , ROW_NUMBER() OVER (PARTITION BY LTRIM(RTRIM(x.id)) ORDER BY (SELECT 1)) AS rn
+      INTO #m
+      FROM OPENJSON(@json) WITH (id varchar(32) '$.id', lake_id varchar(40) '$.lake_id') x
+     WHERE NULLIF(LTRIM(RTRIM(x.id)), '') IS NOT NULL;
+
+    DELETE FROM #m
+     WHERE rn > 1 OR lake_id IS NULL OR lake_id = '00000000-0000-0000-0000-000000000000'
+        OR NOT EXISTS (SELECT 1 FROM dbo.Lake l WHERE l.Lake_id = #m.lake_id);
+
+    UPDATE dbo.Spot SET lake_Id = m.lake_id
+      FROM dbo.Spot
+      JOIN #m m ON dbo.Spot.spot_source = @source AND dbo.Spot.spot_source_id = m.id
+     WHERE dbo.Spot.lake_Id <> m.lake_id;
+    SET @updated = @@ROWCOUNT;
+
+    DROP TABLE #m;
+END
+GO

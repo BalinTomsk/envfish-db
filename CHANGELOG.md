@@ -172,6 +172,16 @@ counts match CTRL: the Manitoba sample lake lost the Ontario zone-4 rule.
   Tests: EnvmapSchema 1 counts 13 tables; new `unit_test@EnvmapHydro.sql` (8); all 58 envmap tests PASS in a throwaway
   db. Applied 2026-12-14 on mysql-local envmap (`USE envmap`, binlog on), replicated and checked on the droplet.
 
+- 2026-12-14: **LIO fishing access points tied to water bodies by SHAPE: `dbo.sp_spot_set_lake`.** The name-only link reached 1,159 of
+  2,430 points; CTRL's Ontario work database `[on]` has the NHN lake polygons (`lk` / `waterbody`, a polygon's `name_id` is
+  `dbo.Lake.lake_id` without dashes). `ontario_spots/Link-LioSpotsByShape.ps1` takes the polygons within ~330 m of a point and picks one
+  whose lake name is in the site name (longest, then nearest), else the nearest within ~100 m; the links arrive as JSON through the new
+  `dbo.sp_spot_set_lake(@source, @json, @updated OUT)` (production has no `[on]`). Test `unit_test@SpotSetLake.sql` (5).
+  **Applied to CTRL envionx and production**: 1,036 spots changed (953 newly tied, 83 corrected), 2,112 of 2,430 tied to a lake, identical
+  on both, second run 0. First done on CTRL 2026-11-09; CTRL and this repo's uncommitted copy were later found reverted, so the procedure,
+  test and CTRL links were restored before the production run. Production rollback list (lake ids before):
+  `F:\envionx\data\spots_on\lio_lake_before_shapes_PROD.csv`.
+
 - 2026-12-08: **Comments on a water body (`lake_comment`, envfish-droid P4-02).** The portal had comments only under a
   catch log (`catch_memo_comment`); this is the same thread on `dbo.lake`. New table `dbo.lake_comment` (v7 id, text
   1-2000, soft-delete flag, FK to `lake` with cascade), read by `fn_lake_comment_list_json(@lake, @viewer, @limit)`
