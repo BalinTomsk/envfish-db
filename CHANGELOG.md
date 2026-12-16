@@ -2,6 +2,15 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-16: **Regulations: country level + `reg_level`.** `fn_lake_regulation_editor_rules` and
+  `fn_lake_regulation_view_rules` also return country-wide rules (Lake_id, zone_id and state NULL) of the water body's
+  country (source country, else mouth country); the view function keeps the species filter for them, as for zone and
+  province rules. Both return `reg_level` (1 water body, 2 zone, 3 province/state, 4 country), which the editor and the
+  public Regulations tab group by, every level shown with "no rules" when empty. Tests `unit_test@RegulationLevels.sql`
+  (5; all failed before the change). Applied to CTRL envionx 2026-12-16; not on production. CTRL holds no country-wide
+  rules yet, and none for Alberta. Unrelated failures in the same run (CatchMemo 44, Env*, MapLocation, UserFollow,
+  UserSpot, FishReasoningJson) are already on main.
+
 - 2026-12-15: **envmap `park`: the rest of PAD-US 4.1 (Easement, Designation, Proclamation, Marine).**
   `park_load.py padus --class easement|designation|proclamation|marine|rest` reads USGS's public combined PAD-US 4.1
   feature service on ArcGIS Online (`Protection_Mechanism_Category_PADUS`, all five classes in one layer, FeatClass
