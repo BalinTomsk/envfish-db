@@ -109,3 +109,14 @@ channel applied 8 droplet transactions (GTIDs bff3...:215426-215433: `envdata.st
 `water_reading`) to the **local** envdata, then stopped on error 1032. The droplet was not affected (its filter was
 still loaded). Fixed as described above; stop/start of both containers, tunnel first, resumed both channels unaided.
 A Windows reboot has not been tested since.
+
+## Incident 2026-12-15 (local channel switched to auto-position)
+
+Both containers restarted at 22:08:55 (unclean: InnoDB crash recovery). The local channel, still position-based,
+resumed at droplet `binlog.000030:326911301`, between the Gtid event of `bff3...:13118281` and its `BEGIN`, so the
+`BEGIN` arrived without a GTID and the applier stopped on error 1782 (`GTID_NEXT cannot be set to ANONYMOUS`).
+That transaction (envdata, filtered) was already applied locally (`bff3...:1-13120002`); nothing was lost.
+Fixed on 12-16 by `CHANGE REPLICATION SOURCE TO SOURCE_AUTO_POSITION = 1 FOR CHANNEL 'envmap'` on the **local**
+server, which resumes by GTID and avoids this after any restart. The droplet channel is still position-based
+(`SOURCE_AUTO_POSITION = 0`) and can break the same way after an unclean droplet restart; the same statement fixes it
+(local keeps binlogs 30 days and had purged none).
