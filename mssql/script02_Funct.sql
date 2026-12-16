@@ -7023,7 +7023,9 @@ GO
 --   zone rules of its zones: the source/mouth zones (fn_GetAllLakeZones), the zones stored on Tributaries rows of
 --   this water body, and @extra_zone (the zone a rule was just saved for, in this water body's province) --
 --   a zone rule matches only when the zone number AND the province/state match,
---   province/state-wide rules of its source province/state; none when it has no province/state.
+--   province/state-wide rules of its source province/state; none when it has no province/state,
+--   country-wide rules (Lake_id, zone_id and state all NULL) of its country (source country, else mouth country).
+-- reg_level: 1 water body, 2 zone, 3 province/state, 4 country (the pages group rules by it).
 -- Historical years are included; the editor greys superseded ones. fish_name is NULL for a rule with no species.
 -- Callers: sp_lake_regulation_editor_load (FishFind.Web NativeLakeRegulationEditorRepository),
 --   FishFind.Web Features/Water/LakeRegulationEditor.cs, fishfind-frontend Editor/LakeRegulation.aspx.cs LoadRegList.
@@ -7033,9 +7035,11 @@ GO
 CREATE FUNCTION dbo.fn_lake_regulation_editor_rules(@lake uniqueidentifier, @extra_zone int)
 RETURNS TABLE
 AS RETURN
-    WITH st (state) AS
+    WITH st (state, country) AS
     (
-        SELECT TOP 1 CAST(NULLIF(source_state,'') AS char(2)) FROM dbo.vw_lake WHERE lake_id=@lake
+        SELECT TOP 1 CAST(NULLIF(source_state,'') AS char(2)),
+               CAST(COALESCE(NULLIF(source_country,''), NULLIF(mouth_country,'')) AS char(2))
+        FROM dbo.vw_lake WHERE lake_id=@lake
     ),
     zones (zone_id, state) AS
     (
@@ -7050,19 +7054,24 @@ AS RETURN
          , r.day_flags, r.regulations_sport, r.regulations_consr, r.possession_sport, r.possession_consr
          , r.min_length_cm, r.slot_min_cm, r.slot_max_cm, r.slot_over_limit, r.method_flags, r.regulations_code
          , r.regulations_link, r.regulations_text
+         , CAST(CASE WHEN r.Lake_id IS NOT NULL THEN 1 WHEN r.zone_id IS NOT NULL THEN 2
+                     WHEN r.state IS NOT NULL THEN 3 ELSE 4 END AS tinyint) AS reg_level
     FROM dbo.regulations r
     LEFT JOIN dbo.fish f ON f.fish_id=r.fish_id
     WHERE r.Lake_id=@lake
        OR (r.Lake_id IS NULL AND r.zone_id IS NOT NULL
            AND EXISTS (SELECT 1 FROM zones z WHERE z.zone_id=r.zone_id AND z.state=r.state))
        OR (r.Lake_id IS NULL AND r.zone_id IS NULL AND r.state=(SELECT state FROM st))
+       OR (r.Lake_id IS NULL AND r.zone_id IS NULL AND r.state IS NULL AND r.country=(SELECT country FROM st))
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
 -- fn_lake_regulation_view_rules : the rules the public regulation pages show for a water body --
 --   its own rules,
 --   zone rules of its source/mouth zones (fn_GetAllLakeZones; zone number AND province/state must match),
 --   province/state-wide rules of its source province/state (none when it has none),
---   where zone and province rules about a species show only if that species is on this water body (lake_fish).
+--   country-wide rules (Lake_id, zone_id and state all NULL) of its country (source country, else mouth country),
+--   where zone, province and country rules about a species show only if that species is on this water body (lake_fish).
+-- reg_level: 1 water body, 2 zone, 3 province/state, 4 country (the pages group rules by it).
 -- All years are returned; the pages keep the newest year per rule.
 -- Callers: fishfind-frontend Resources/wfRiverViewRegulations.aspx.cs LoadRegulations,
 --   Resources/ResDbLayer.cs HasRegulations, FishFind.Web Features/Water/WaterRepository.cs.
@@ -7072,15 +7081,19 @@ GO
 CREATE FUNCTION dbo.fn_lake_regulation_view_rules(@lake uniqueidentifier)
 RETURNS TABLE
 AS RETURN
-    WITH st (state) AS
+    WITH st (state, country) AS
     (
-        SELECT TOP 1 CAST(NULLIF(source_state,'') AS char(2)) FROM dbo.vw_lake WHERE lake_id=@lake
+        SELECT TOP 1 CAST(NULLIF(source_state,'') AS char(2)),
+               CAST(COALESCE(NULLIF(source_country,''), NULLIF(mouth_country,'')) AS char(2))
+        FROM dbo.vw_lake WHERE lake_id=@lake
     )
     SELECT r.id, r.country, r.state, r.zone_id, r.Lake_id, r.fish_id, f.fish_name, r.reg_year, r.regulations_part
          , r.resident_type, r.regulations_date_start, r.regulations_start, r.regulations_date_end, r.regulations_end
          , r.day_flags, r.regulations_sport, r.regulations_consr, r.possession_sport, r.possession_consr
          , r.min_length_cm, r.slot_min_cm, r.slot_max_cm, r.slot_over_limit, r.method_flags, r.regulations_code
          , r.regulations_link, r.regulations_text
+         , CAST(CASE WHEN r.Lake_id IS NOT NULL THEN 1 WHEN r.zone_id IS NOT NULL THEN 2
+                     WHEN r.state IS NOT NULL THEN 3 ELSE 4 END AS tinyint) AS reg_level
     FROM dbo.regulations r
     LEFT JOIN dbo.fish f ON f.fish_id=r.fish_id
     WHERE r.Lake_id=@lake
@@ -7088,7 +7101,8 @@ AS RETURN
            AND (r.fish_id IS NULL OR EXISTS (SELECT 1 FROM dbo.lake_fish lf WHERE lf.lake_id=@lake AND lf.fish_id=r.fish_id))
            AND (   (r.zone_id IS NOT NULL
                     AND EXISTS (SELECT 1 FROM dbo.fn_GetAllLakeZones(@lake) z WHERE z.zone_id=r.zone_id AND z.state=r.state))
-                OR (r.zone_id IS NULL AND r.state=(SELECT state FROM st))))
+                OR (r.zone_id IS NULL AND r.state=(SELECT state FROM st))
+                OR (r.zone_id IS NULL AND r.state IS NULL AND r.country=(SELECT country FROM st))))
 GO
 
 SET QUOTED_IDENTIFIER ON
