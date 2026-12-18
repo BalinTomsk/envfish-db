@@ -1945,7 +1945,8 @@ SET @tStart = SYSUTCDATETIME();
 
 -- 1. prepare data for unit test
 
-DECLARE @Lake43 uniqueidentifier = (SELECT TOP 1 lake_id FROM dbo.lake);
+DECLARE @Lake43 uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake43, 2, N'CM Test43 Lake');
 DECLARE @Fish43 uniqueidentifier = (SELECT TOP 1 fish_id FROM dbo.fish);
 DECLARE @Memo43 uniqueidentifier = NEWID();
 DECLARE @User43 uniqueidentifier = NEWID();
@@ -1990,7 +1991,8 @@ SET @tStart = SYSUTCDATETIME();
 
 -- 1. prepare data for unit test
 
-DECLARE @Lake44 uniqueidentifier = (SELECT TOP 1 lake_id FROM dbo.vw_lake WHERE lake_name IS NOT NULL);
+DECLARE @Lake44 uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake44, 2, N'CM Test44 Lake');
 DECLARE @Me44 uniqueidentifier = NEWID(), @Other44 uniqueidentifier = NEWID();
 DECLARE @Old44 uniqueidentifier = NEWID(), @New44 uniqueidentifier = NEWID(), @Theirs44 uniqueidentifier = NEWID();
 EXEC dbo.sp_add_catch_memo @id=@Old44, @lake_id=@Lake44, @userid=@Me44, @species=N'Perch', @catch_date='2026-05-01';
@@ -2033,7 +2035,8 @@ SET @tStart = SYSUTCDATETIME();
 
 -- 1. prepare data for unit test
 
-DECLARE @Lake45 uniqueidentifier = (SELECT TOP 1 lake_id FROM dbo.lake);
+DECLARE @Lake45 uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake45, 2, N'CM Test45 Lake');
 DECLARE @Me45 uniqueidentifier = NEWID();
 DECLARE @A45 uniqueidentifier = NEWID(), @B45 uniqueidentifier = NEWID();
 EXEC dbo.sp_add_catch_memo @id=@A45, @lake_id=@Lake45, @userid=@Me45, @species=N'Bass';

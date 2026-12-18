@@ -1500,33 +1500,44 @@ GO
 */
 CREATE FUNCTION dbo.fn_river_list( @state char(2), @country char(2), @river int, @section nchar, @monitor bit, @fish bit, @page int = 0 )
 RETURNS TABLE
-WITH SCHEMABINDING 
-RETURN 
-    WITH cte
-    AS
+WITH SCHEMABINDING
+RETURN
+    -- 2026-12-17: pick the page's ids from dbo.lake + dbo.Tributaries first, then read dbo.vw_lake for those 25 only.
+    -- It filtered the whole view (every lake, both Tributaries joins, the location functions) and numbered the rows
+    -- ORDER BY (SELECT 1), so a page could repeat or skip rows; rows are numbered by name now. Same rows, same
+    -- columns; itg = the total. A lake is in the view only with both its source (16) and mouth (32) rows, and is in
+    -- @state when either of them is. Tests: unit_test@WaterList.sql TEST 8-9, unit_test@LakeCgndm.sql TEST 3.
+    WITH ids AS
     (
-        SELECT l.lat, l.lon, l.lake_name, l.alt_Name, l.county, l.lake_id, l.state, l.country
-                , left(COALESCE(source_loc, mouth_loc), 32) AS [description] 
-                , l.zone, l.IsFish, l.isWell, l.source_name, l.mouth_name, source_lat, source_lon, mouth_lat, mouth_lon, source_loc, mouth_loc, CGNDB, CGNDM
-                , COALESCE(source_loc, mouth_loc, CGNDB, CGNDM) AS guidloc, symbol, reviewed, l.noFish
-            FROM dbo.vw_lake l
-            WHERE @state IN (source_state, mouth_state) AND @river = l.locType
-            AND (   ISNULL(isFish,0) = (CASE WHEN @fish = 1 THEN 1 ELSE 0 END)
-                 OR (@fish = 0 AND ISNULL(noFish,0) = 1) )
-            AND ISNULL(isWell,0)  = (CASE WHEN @monitor = 1 THEN 1 ELSE 0 END)
-            AND l.lake_id IN (SELECT lake_id FROM dbo.lake WHERE symbol in ('0','1','2','3','4','5','6','7','8','9')
-                        UNION SELECT lake_id FROM dbo.lake WHERE symbol=UPPER(@section)
-                        UNION SELECT lake_id FROM dbo.lake WHERE @section='$'  )
-    )SELECT num, lat, lon, lake_name, alt_Name, county, lake_id, state, country, [description], zone
-        , IsFish, isWell, source_name, mouth_name, source_lat, source_lon, mouth_lat, mouth_lon, source_loc, mouth_loc, CGNDB, CGNDM, guidloc 
-        , x.cnt AS itg, sym, noFish, reviewed
-        FROM
-        (
-            SELECT ROW_NUMBER() Over(Order by (Select 1)) AS num, lat, lon, lake_name, alt_Name, county, lake_id, state
-                 , country, [description], zone, IsFish, isWell, source_name, mouth_name, source_lat, source_lon
-                 , mouth_lat, mouth_lon, source_loc, mouth_loc, CGNDB, CGNDM, guidloc, symbol AS sym, reviewed, noFish FROM cte
-        )z, (SELECT COUNT(*) AS cnt FROM cte)x
-        ORDER BY num ASC OFFSET @page * 25 ROWS FETCH NEXT 25 ROWS ONLY
+        SELECT l.lake_id, l.lake_name
+          FROM dbo.lake l
+         WHERE l.locType = @river
+           AND (   ISNULL(l.isFish, 0) = (CASE WHEN @fish = 1 THEN 1 ELSE 0 END)
+                OR (@fish = 0 AND ISNULL(l.noFish, 0) = 1) )
+           AND ISNULL(l.isWell, 0) = (CASE WHEN @monitor = 1 THEN 1 ELSE 0 END)
+           AND (   l.symbol IN ('0','1','2','3','4','5','6','7','8','9')
+                OR l.symbol = UPPER(@section)
+                OR @section = '$' )
+           AND EXISTS ( SELECT 1 FROM dbo.Tributaries s WHERE s.main_lake_id = l.lake_id AND s.side = 16 )
+           AND EXISTS ( SELECT 1 FROM dbo.Tributaries m WHERE m.main_lake_id = l.lake_id AND m.side = 32 )
+           AND EXISTS ( SELECT 1 FROM dbo.Tributaries t WHERE t.main_lake_id = l.lake_id AND t.side IN (16, 32) AND t.state = @state )
+    ), numbered AS
+    (
+        SELECT lake_id, ROW_NUMBER() OVER (ORDER BY lake_name, lake_id) AS num, COUNT(*) OVER () AS cnt
+          FROM ids
+    ), pg AS
+    (
+        SELECT lake_id, num, cnt
+          FROM numbered
+         ORDER BY num ASC OFFSET @page * 25 ROWS FETCH NEXT 25 ROWS ONLY
+    )
+    SELECT p.num, l.lat, l.lon, l.lake_name, l.alt_Name, l.county, l.lake_id, l.state, l.country
+         , left(COALESCE(l.source_loc, l.mouth_loc), 32) AS [description], l.zone
+         , l.IsFish, l.isWell, l.source_name, l.mouth_name, l.source_lat, l.source_lon, l.mouth_lat, l.mouth_lon
+         , l.source_loc, l.mouth_loc, l.CGNDB, l.CGNDM, COALESCE(l.source_loc, l.mouth_loc, l.CGNDB, l.CGNDM) AS guidloc
+         , p.cnt AS itg, l.symbol AS sym, l.noFish, l.reviewed
+      FROM pg p
+      JOIN dbo.vw_lake l ON l.lake_id = p.lake_id
 GO
 --------------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_river_sym')
@@ -1545,16 +1556,174 @@ GO
 */
 CREATE FUNCTION dbo.fn_river_sym( @state char(2), @country char(2), @river int, @section nchar, @monitor bit, @fish bit )
 RETURNS TABLE
-WITH SCHEMABINDING 
-RETURN 
-    SELECT symbol FROM dbo.vw_lake
-        WHERE @state IN (source_state, mouth_state) AND @river = locType
-        AND ISNULL(isFish,0)  = (CASE WHEN @fish    = 1 THEN 1 ELSE 0 END)
-        AND ISNULL(isWell,0)  = (CASE WHEN @monitor = 1 THEN 1 ELSE 0 END)
-        AND lake_id IN (SELECT lake_id FROm dbo.lake WHERE symbol in ('0','1','2','3','4','5','6','7','8','9')
-                    UNION SELECT lake_id FROm dbo.lake WHERE symbol=UPPER(@section)
-                    UNION SELECT lake_id FROm dbo.lake WHERE @section='$'  )
+WITH SCHEMABINDING
+RETURN
+    -- 2026-12-17: dbo.lake + dbo.Tributaries instead of the whole dbo.vw_lake (same rows: a lake is in the view with
+    -- both its source and mouth rows, in @state when either is). Test: unit_test@WaterList.sql TEST 1, TEST 9.
+    SELECT l.symbol
+      FROM dbo.lake l
+     WHERE l.locType = @river
+       AND ISNULL(l.isFish, 0) = (CASE WHEN @fish    = 1 THEN 1 ELSE 0 END)
+       AND ISNULL(l.isWell, 0) = (CASE WHEN @monitor = 1 THEN 1 ELSE 0 END)
+       AND (   l.symbol IN ('0','1','2','3','4','5','6','7','8','9')
+            OR l.symbol = UPPER(@section)
+            OR @section = '$' )
+       AND EXISTS ( SELECT 1 FROM dbo.Tributaries s WHERE s.main_lake_id = l.lake_id AND s.side = 16 )
+       AND EXISTS ( SELECT 1 FROM dbo.Tributaries m WHERE m.main_lake_id = l.lake_id AND m.side = 32 )
+       AND EXISTS ( SELECT 1 FROM dbo.Tributaries t WHERE t.main_lake_id = l.lake_id AND t.side IN (16, 32) AND t.state = @state )
 
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------------
+-- Water list for Editor/WindshieldListCA.aspx, served by docapi (2026-12-17): the page no longer reads SQL Server;
+-- it calls GET /api/v1/river/list* through cproxy, and docapi (WaterListController -> JdbcWaterListQueryRepository,
+-- behind CachingWaterListQueryRepository) calls these functions only on a cache miss. Each wraps the object the
+-- page used to query, so the rows are the same: no second copy of the list logic. Tests: unit_test@WaterList.sql.
+--------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_water_list_letters_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_water_list_letters_json
+GO
+-- The A-Z bar: distinct first letters (dbo.lake.symbol) of the unfished, unmonitored water bodies of one type in a
+-- state, as dbo.fn_river_sym(@state, @country, @locType, '$', 0, 0) returns them. Sorted. Always an array.
+--   {"letters":["A","B",...]}
+-- Called by: docapi GET /api/v1/river/list/letters (JdbcWaterListQueryRepository.letters).
+--   SELECT dbo.fn_water_list_letters_json('CA', 'ON', 1)
+CREATE FUNCTION dbo.fn_water_list_letters_json( @country char(2), @state char(2), @locType int )
+RETURNS nvarchar(max)
+WITH INLINE = OFF  -- inlined into the caller it took 25 s on production; on its own < 1 s
+AS
+BEGIN
+    DECLARE @letters nvarchar(max) =
+    (
+        SELECT STRING_AGG(CAST(N'"' + STRING_ESCAPE(s.symbol, 'json') + N'"' AS nvarchar(max)), N',') WITHIN GROUP (ORDER BY s.symbol)
+          FROM ( SELECT DISTINCT symbol FROM dbo.fn_river_sym(@state, @country, @locType, N'$', 0, 0) WHERE symbol IS NOT NULL ) s
+    );
+    RETURN N'{"letters":[' + ISNULL(@letters, N'') + N']}';
+END
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_water_list_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_water_list_json
+GO
+-- One grid page: the rows of dbo.fn_river_list(@state, @country, @locType, @letter, 0, 0, @page) -- unfished,
+-- unmonitored water bodies of one type in a state whose name starts with @letter ('$' = every letter; digits are
+-- always included), 25 rows per page -- with the columns the page shows. Always an array, [] past the last row.
+--   {"items":[{"num":1,"lake_name":"...","alt_name":null,"source_name":null,"mouth_name":"...","lake_id":"...",
+--              "isFish":false,"isWell":false,"source_lat":45.5,"source_lon":-75.2,"mouth_lat":...,"mouth_lon":...,
+--              "country":"CA","state":"ON","CGNDB":"...","CGNDM":null,"source_loc":"...","mouth_loc":"..."}]}
+-- Called by: docapi GET /api/v1/river/list (JdbcWaterListQueryRepository.page).
+--   SELECT dbo.fn_water_list_json('CA', 'ON', 1, N'A', 1)
+CREATE FUNCTION dbo.fn_water_list_json( @country char(2), @state char(2), @locType int, @letter nchar(1), @page int )
+RETURNS nvarchar(max)
+WITH INLINE = OFF  -- inlined into the caller it took 25 s on production; on its own < 1 s
+AS
+BEGIN
+    DECLARE @items nvarchar(max) =
+    (
+        SELECT num, lake_name, alt_Name AS alt_name, source_name, mouth_name, lake_id, IsFish AS isFish, isWell
+             , source_lat, source_lon, mouth_lat, mouth_lon, country, state, CGNDB, CGNDM, source_loc, mouth_loc
+          FROM dbo.fn_river_list(@state, @country, @locType, @letter, 0, 0, @page)
+         ORDER BY num
+           FOR JSON PATH, INCLUDE_NULL_VALUES
+    );
+    RETURN N'{"items":' + ISNULL(@items, N'[]') + N'}';
+END
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_water_list_search_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_water_list_search_json
+GO
+-- The search box: dbo.SearchLakeList(@search) (name, alt name, French name, GUID, CGNDB/CGNDM/state id), best rank
+-- first, numbered by name/country/state/position as the page did. Same item keys as dbo.fn_water_list_json.
+-- Called by: docapi GET /api/v1/river/list/search (JdbcWaterListQueryRepository.search).
+--   SELECT dbo.fn_water_list_search_json(N'Tim Lake')
+CREATE FUNCTION dbo.fn_water_list_search_json( @search nvarchar(128) )
+RETURNS nvarchar(max)
+WITH INLINE = OFF  -- inlined into the caller it took 25 s on production; on its own < 1 s
+AS
+BEGIN
+    DECLARE @items nvarchar(max) =
+    (
+        SELECT num, lake_name, alt_name, source_name, mouth_name, lake_id, isFish, isWell
+             , source_lat, source_lon, mouth_lat, mouth_lon, country, state, CGNDB, CGNDM, source_loc, mouth_loc
+          FROM ( SELECT ROW_NUMBER() OVER (ORDER BY lake_name, source_country, source_state, source_lat, source_lon) AS num
+                      , irank, lake_name, alt_name, source_name, mouth_name, lake_id, isFish, isWell
+                      , source_lat, source_lon, mouth_lat, mouth_lon, country, state, CGNDB, CGNDM, source_loc, mouth_loc
+                   FROM dbo.SearchLakeList(@search) ) r
+         ORDER BY irank ASC, num ASC
+           FOR JSON PATH, INCLUDE_NULL_VALUES
+    );
+    RETURN N'{"items":' + ISNULL(@items, N'[]') + N'}';
+END
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_water_list_near_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_water_list_near_json
+GO
+-- The "near" box: every water body whose source (else mouth) point lies within @radius_km of (@lat, @lon), nearest
+-- first, with dist_km (haversine, earth radius 6371 km). Was an inline query on dbo.vw_lake in the page itself.
+-- Same item keys as dbo.fn_water_list_json plus dist_km.
+-- Speed (2026-12-17): the haversine over the whole of vw_lake took ~92 s on production (556K lakes), past cproxy's
+-- 10 s. Candidates now come first from dbo.Tributaries through IDX_Tributaries_XY: a source (side 16) or mouth
+-- (side 32) point inside the bounding box of the circle (degrees widened a little: 111 km per degree is under the
+-- true value). Every point within the radius is inside that box, so the result is the same set.
+-- Called by: docapi GET /api/v1/river/list/near (JdbcWaterListQueryRepository.near).
+--   SELECT dbo.fn_water_list_near_json(52.6451, -90.3665, 20)
+CREATE FUNCTION dbo.fn_water_list_near_json( @lat float, @lon float, @radius_km float )
+RETURNS nvarchar(max)
+WITH INLINE = OFF  -- inlined into the caller it took 25 s on production; on its own < 1 s
+AS
+BEGIN
+    DECLARE @dlat float = @radius_km / 111.0 + 0.01;
+    DECLARE @coslat float = COS(RADIANS(@lat));
+    DECLARE @dlon float = CASE WHEN @coslat < 0.01 THEN 360.0 ELSE @radius_km / (111.0 * @coslat) + 0.01 END;
+    DECLARE @ids TABLE ( lake_id uniqueidentifier NOT NULL PRIMARY KEY );
+
+    INSERT INTO @ids ( lake_id )
+        SELECT DISTINCT t.main_lake_id
+          FROM dbo.Tributaries t
+         WHERE t.side IN (16, 32)
+           AND t.lat BETWEEN @lat - @dlat AND @lat + @dlat
+           AND t.lon BETWEEN @lon - @dlon AND @lon + @dlon
+           AND t.main_lake_id IS NOT NULL;
+
+    DECLARE @items nvarchar(max) =
+    (
+        SELECT ROW_NUMBER() OVER (ORDER BY dist_km ASC) AS num
+             , lake_name, alt_name, source_name, mouth_name, lake_id, isFish, isWell
+             , source_lat, source_lon, mouth_lat, mouth_lon, country, state, CGNDB, CGNDM, source_loc, mouth_loc, dist_km
+          FROM ( SELECT v.lake_name, v.alt_name, v.source_name, v.mouth_name, v.lake_id, v.isFish, v.isWell
+                      , v.source_Lat AS source_lat, v.source_Lon AS source_lon, v.mouth_Lat AS mouth_lat, v.mouth_Lon AS mouth_lon
+                      , v.country, v.state, v.CGNDB, v.CGNDM, v.source_loc, v.mouth_loc
+                      , 6371.0 * 2.0 * ASIN(SQRT(
+                            POWER(SIN(RADIANS((COALESCE(v.source_Lat, v.mouth_Lat) - @lat) / 2.0)), 2) +
+                            COS(RADIANS(@lat)) * COS(RADIANS(COALESCE(v.source_Lat, v.mouth_Lat))) *
+                            POWER(SIN(RADIANS((COALESCE(v.source_Lon, v.mouth_Lon) - @lon) / 2.0)), 2)
+                        )) AS dist_km
+                   FROM dbo.vw_lake v
+                   JOIN @ids c ON c.lake_id = v.lake_id
+                  WHERE COALESCE(v.source_Lat, v.mouth_Lat) IS NOT NULL
+                    AND COALESCE(v.source_Lon, v.mouth_Lon) IS NOT NULL ) z
+         WHERE dist_km <= @radius_km
+         ORDER BY dist_km ASC
+           FOR JSON PATH, INCLUDE_NULL_VALUES
+    );
+    RETURN N'{"items":' + ISNULL(@items, N'[]') + N'}';
+END
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_last_edited_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_lake_last_edited_json
+GO
+-- The water body edited last (dbo.lake.stamp, set by TR_UPD_Lakes): {"lake_id":"..."}; NULL when there is none.
+-- Called by: docapi GET /api/v1/river/list/latest (JdbcWaterListQueryRepository.lastEdited) for the admin
+-- "last lake" link on Editor/WindshieldListCA.aspx.
+--   SELECT dbo.fn_lake_last_edited_json()
+CREATE FUNCTION dbo.fn_lake_last_edited_json()
+RETURNS nvarchar(max)
+AS
+BEGIN
+    RETURN ( SELECT TOP 1 lake_id FROM dbo.lake ORDER BY stamp DESC FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES );
+END
 GO
 --------------------------------------------------------------------------------------------------------------------------------------------------
 --------------------------------------------------------------------------------------------------------------------------------------------------

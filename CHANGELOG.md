@@ -2,6 +2,30 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-17: **Unit tests: 0 failures (769 PASS); `fn_river_list` / `fn_river_sym` fast; WaterStation nullability as on
+  production.** `fn_river_list` and `fn_river_sym` pick the ids from `lake` + `Tributaries` first and read `vw_lake` for
+  the page only (a grid page: 25-30 s -> under 0.5 s on production through docapi); `fn_river_list` numbers rows by
+  name, so its pages no longer repeat or skip rows (was `ORDER BY (SELECT 1)`; also fixes the `RscRiverList` pager).
+  The water-list JSON wrappers are `WITH INLINE = OFF` (inlined they took 25 s), `fn_water_list_near_json` pre-filters
+  through `IDX_Tributaries_XY` (92 s -> 0.3 s). New tests: `unit_test@WaterList.sql` TEST 7-9 (TEST 8 failed first).
+  The 15 old failures were test fixtures, not code: they borrowed `TOP 1` rows (lake, lake_fish, fish_location,
+  station) that a fresh database does not have, or left out `sid` (no IDENTITY in the schema script; production has
+  one). Each now builds its own rows: CatchMemo 43-45, UserFollow 1-3, UserSpot 1, EnvForecast 2, EnvProbability 2,
+  EnvHandOver 1, MapLocation 1-7, LakeViewInfo 3; the three env files got `SET QUOTED_IDENTIFIER ON`.
+  `unit_test@FishReasoningJson.sql` was deleted: it tested `dbo.fn_fish_reasoning_json`, removed when
+  `env.fn_fish_reasoning_json` replaced it (covered by FlowFactor, MoonGate, PressureFactor). The schema script was not
+  weakened to make a test pass: the tests give every NOT NULL value. Production differs from the script (production
+  allows NULL in `WaterStation.lat/lon/country/locDesc/locName`, has IDENTITY on `WaterStation.sid`); the script stays
+  the reference. All applied to local, CTRL and production.
+- 2026-12-17: **Water list of `Editor/WindshieldListCA.aspx` as JSON functions, for docapi 1.58.0.** New in
+  `script02_Funct.sql`: `fn_water_list_letters_json(@country, @state, @locType)` (wraps `fn_river_sym`),
+  `fn_water_list_json(@country, @state, @locType, @letter, @page)` (wraps `fn_river_list`),
+  `fn_water_list_search_json(@search)` (wraps `SearchLakeList`), `fn_water_list_near_json(@lat, @lon, @radius_km)` (was
+  the page's own query on `vw_lake`) and `fn_lake_last_edited_json()` (was `SELECT TOP 1 … FROM lake ORDER BY stamp`
+  in the page). Called by docapi `WaterListController` (`/api/v1/river/list*`, cached 10 minutes), so the page reads
+  no SQL Server. Lists are always arrays (`[]`, never NULL). Tests: new `unit_test@WaterList.sql` (6; all failed
+  first, pass now). Full run: 751 PASS, no new failures. **Not yet applied** to CTRL or production; apply before docapi
+  1.58.0 is deployed.
 - 2026-12-17: **`fn_default_latest_catch_json`: photo bytes only when the photo has no id.** The home page "Latest
   Catch" card (FishTracker `Default.aspx.cs` `_Default.LoadLatestCatch`) shows its photo through
   `Editor/HandlerImage.ashx?catchphoto=<id>`, yet the function always embedded `catch_memo_photo_pic` as base64:

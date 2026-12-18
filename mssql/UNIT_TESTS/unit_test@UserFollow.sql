@@ -21,7 +21,8 @@ SET @tStart = SYSUTCDATETIME();
 
 -- 1. prepare data for unit test
 
-DECLARE @Lake1 uniqueidentifier = (SELECT TOP 1 lake_id FROM dbo.vw_lake WHERE lake_name IS NOT NULL);
+DECLARE @Lake1 uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake1, 2, N'UF Test Lake');
 DECLARE @Fish1 uniqueidentifier = (SELECT TOP 1 fish_id FROM dbo.fish);
 DECLARE @Me1 uniqueidentifier = NEWID();
 
@@ -64,7 +65,8 @@ SET @tStart = SYSUTCDATETIME();
 
 -- 1. prepare data for unit test
 
-DECLARE @Lake1 uniqueidentifier = (SELECT TOP 1 lake_id FROM dbo.vw_lake WHERE lake_name IS NOT NULL);
+DECLARE @Lake1 uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake1, 2, N'UF Test Lake');
 DECLARE @Me1 uniqueidentifier = NEWID(), @Other1 uniqueidentifier = NEWID();
 EXEC dbo.sp_user_follow_set @userid=@Me1, @kind=1, @target=@Lake1, @follow=1;
 SET @Other = dbo.fn_user_follow_list_json(@Other1);
@@ -103,7 +105,8 @@ SET @tStart = SYSUTCDATETIME();
 
 -- 1. prepare data for unit test
 
-DECLARE @Lake1 uniqueidentifier = (SELECT TOP 1 lake_id FROM dbo.vw_lake WHERE lake_name IS NOT NULL);
+DECLARE @Lake1 uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake1, 2, N'UF Test Lake');
 DECLARE @Me1 uniqueidentifier = NEWID();
 
 -- 2. execute unit test

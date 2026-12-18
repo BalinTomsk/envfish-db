@@ -1,3 +1,5 @@
+SET QUOTED_IDENTIFIER ON
+GO
 
 
 BEGIN TRAN Test02
@@ -8,9 +10,15 @@ BEGIN TRY  SET NOCOUNT ON;
 SET @tStart = SYSUTCDATETIME();
 
 DECLARE @fish uniqueidentifier, @fishName varchar(64), @sid int, @mli varchar(64), @country char(2);
-SELECT TOP 1 @fish = f.fish_id, @fishName = f.fish_name, @sid = w.sid, @mli = w.MLI, @country = RTRIM(w.country)
-  FROM dbo.fish_location fl JOIN dbo.fish f ON f.fish_id = fl.fish_Id JOIN dbo.vWaterStation w ON w.id = fl.station_Id
- ORDER BY w.sid;
+-- own lake, station and fish_location (a fresh database has none to borrow)
+SELECT TOP 1 @fish = fish_id, @fishName = fish_name FROM dbo.fish ORDER BY fish_id;
+SET @sid = 998301; SET @mli = 'UT_EF_2'; SET @country = 'CA';
+DECLARE @efLake uniqueidentifier = NEWID(), @efSt uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@efLake, 2, N'UT EF Lake');
+INSERT INTO dbo.lake_fish (lake_fish_id, lake_id, fish_id) VALUES (NEWID(), @efLake, @fish);
+INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, locDesc, locType, locName, county, lakeId, lakeName, supported, sid)
+VALUES (@efSt, @mli, 44.6, -79.6, 'CA', N'unit-test station', 2, N'UT EF Station', N'UT County', @efLake, N'UT EF Lake', 1, @sid);
+INSERT INTO dbo.fish_location (station_Id, fish_Id, today, stamp) VALUES (@efSt, @fish, 55, GETUTCDATE());
 DELETE FROM env.StationState WHERE sid = @sid;
 DELETE FROM env.StationDay WHERE sid = @sid;
 INSERT INTO env.StationState (sid, mli, ts, discharge) VALUES (@sid, @mli, SYSUTCDATETIME(), 3.5);
