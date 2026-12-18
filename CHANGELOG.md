@@ -2,6 +2,38 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-17: **Unit tests: 0 failures (769 PASS); `fn_river_list` / `fn_river_sym` fast.** `fn_river_list` and `fn_river_sym` pick the ids from `lake` + `Tributaries` first and read `vw_lake` for
+  the page only (a grid page: 25-30 s -> under 0.5 s on production through docapi); `fn_river_list` numbers rows by
+  name, so its pages no longer repeat or skip rows (was `ORDER BY (SELECT 1)`; also fixes the `RscRiverList` pager).
+  The water-list JSON wrappers are `WITH INLINE = OFF` (inlined they took 25 s), `fn_water_list_near_json` pre-filters
+  through `IDX_Tributaries_XY` (92 s -> 0.3 s). New tests: `unit_test@WaterList.sql` TEST 7-9 (TEST 8 failed first).
+  The 15 old failures were test fixtures, not code: they borrowed `TOP 1` rows (lake, lake_fish, fish_location,
+  station) that a fresh database does not have, or left out `sid` (no IDENTITY in the schema script; production has
+  one). Each now builds its own rows: CatchMemo 43-45, UserFollow 1-3, UserSpot 1, EnvForecast 2, EnvProbability 2,
+  EnvHandOver 1, MapLocation 1-7, LakeViewInfo 3; the three env files got `SET QUOTED_IDENTIFIER ON`.
+  `unit_test@FishReasoningJson.sql` was deleted: it tested `dbo.fn_fish_reasoning_json`, removed when
+  `env.fn_fish_reasoning_json` replaced it (covered by FlowFactor, MoonGate, PressureFactor). The schema script was not
+  weakened to make a test pass: the tests give every NOT NULL value. Production differs from the script (production
+  allows NULL in `WaterStation.lat/lon/country/locDesc/locName`, has IDENTITY on `WaterStation.sid`); the script stays
+  the reference. All applied to local, CTRL and production.
+- 2026-12-17: **Water list of `Editor/WindshieldListCA.aspx` as JSON functions, for docapi 1.58.0.** New in
+  `script02_Funct.sql`: `fn_water_list_letters_json(@country, @state, @locType)` (wraps `fn_river_sym`),
+  `fn_water_list_json(@country, @state, @locType, @letter, @page)` (wraps `fn_river_list`),
+  `fn_water_list_search_json(@search)` (wraps `SearchLakeList`), `fn_water_list_near_json(@lat, @lon, @radius_km)` (was
+  the page's own query on `vw_lake`) and `fn_lake_last_edited_json()` (was `SELECT TOP 1 … FROM lake ORDER BY stamp`
+  in the page). Called by docapi `WaterListController` (`/api/v1/river/list*`, cached in memory; no expiry since docapi 1.58.1), so the page reads
+  no SQL Server. Lists are always arrays (`[]`, never NULL). Tests: new `unit_test@WaterList.sql` (6; all failed
+  first, pass now). Applied 2026-12-17 to local, CTRL and production.
+- 2026-12-17: **`fn_default_latest_catch_json`: photo bytes only when the photo has no id.** The home page "Latest
+  Catch" card (FishTracker `Default.aspx.cs` `_Default.LoadLatestCatch`) shows its photo through
+  `Editor/HandlerImage.ashx?catchphoto=<id>`, yet the function always embedded `catch_memo_photo_pic` as base64:
+  ~313K chars (~626 KB NVARCHAR) per home page view, of which the page used ~1K -- 0.5-3 s on the wire to WinHost.
+  Now `catch_memo_photo_pic` is filled only when the chosen photo has no `catch_memo_photo_id` (still present, as
+  null, otherwise); every other field and the selection rules are unchanged. Tests: new
+  `unit_test@DefaultLatestCatch.sql` (3; TEST 1-2 failed first, all pass now); CatchMemo TEST 40 now expects the id
+  without bytes. Full run: no new failures (the existing EnvForecast / CatchMemo 43-44 failures are unchanged).
+  Applied 2026-12-17 to local envionx, CTRL envionx and production (WinHost s31 `DB_111487_fish`) with the same
+  definition; production result 312,907 -> 1,077 chars, ~300-650 ms -> ~80 ms per call, card fields identical.
 - 2026-12-16: **Regulations: country level + `reg_level`.** `fn_lake_regulation_editor_rules` and
   `fn_lake_regulation_view_rules` also return country-wide rules (Lake_id, zone_id and state NULL) of the water body's
   country (source country, else mouth country); the view function keeps the species filter for them, as for zone and
@@ -10,7 +42,6 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   (5; all failed before the change). Applied to CTRL envionx 2026-12-16; not on production. CTRL holds no country-wide
   rules yet, and none for Alberta. Unrelated failures in the same run (CatchMemo 44, Env*, MapLocation, UserFollow,
   UserSpot, FishReasoningJson) are already on main.
-
 - 2026-12-15: **envmap `park`: the rest of PAD-US 4.1 (Easement, Designation, Proclamation, Marine).**
   `park_load.py padus --class easement|designation|proclamation|marine|rest` reads USGS's public combined PAD-US 4.1
   feature service on ArcGIS Online (`Protection_Mechanism_Category_PADUS`, all five classes in one layer, FeatClass

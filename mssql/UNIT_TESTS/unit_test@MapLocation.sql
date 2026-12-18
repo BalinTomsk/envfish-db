@@ -54,9 +54,9 @@ SELECT TOP 1 @Fish1 = fish_id, @FishName1 = fish_name FROM dbo.fish ORDER BY fis
 
 INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake1, 2, N'UT MAP Lake 1');
 INSERT INTO dbo.lake_fish (lake_fish_id, lake_id, fish_id) VALUES (NEWID(), @Lake1, @Fish1);
-INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, locDesc, locType, locName, county, lakeId, lakeName, supported)
-VALUES (@St1, @Mli1, 44.10, -79.10, 'CA', N'unit-test station', 2, N'UT MAP Station 1', N'UT County', @Lake1, N'UT MAP Lake 1', 1);
--- sid is an IDENTITY in the live table: let it be assigned and find the row by MLI
+INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, locDesc, locType, locName, county, lakeId, lakeName, supported, sid)
+VALUES (@St1, @Mli1, 44.10, -79.10, 'CA', N'unit-test station', 2, N'UT MAP Station 1', N'UT County', @Lake1, N'UT MAP Lake 1', 1, 998101);
+-- the schema script gives sid no IDENTITY (production has one): give it, find the row by MLI
 DECLARE @Sid940101 int = (SELECT sid FROM dbo.WaterStation WHERE MLI = @Mli1);
 INSERT INTO dbo.fish_location (station_Id, fish_Id, today, stamp) VALUES (@St1, @Fish1, 55, GETUTCDATE());
 
@@ -112,9 +112,9 @@ SELECT TOP 1 @Fish2 = fish_id, @FishName2 = fish_name FROM dbo.fish ORDER BY fis
 
 INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake2, 2, N'UT MAP Lake 2');
 INSERT INTO dbo.lake_fish (lake_fish_id, lake_id, fish_id) VALUES (NEWID(), @Lake2, @Fish2);
-INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, locDesc, locType, locName, county, lakeId, lakeName, supported)
-VALUES (@St2, @Mli2, 44.20, -79.20, 'CA', N'unit-test station', 2, N'UT MAP Station 2', N'UT County', @Lake2, N'UT MAP Lake 2', 1);
--- sid is an IDENTITY in the live table: let it be assigned and find the row by MLI
+INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, locDesc, locType, locName, county, lakeId, lakeName, supported, sid)
+VALUES (@St2, @Mli2, 44.20, -79.20, 'CA', N'unit-test station', 2, N'UT MAP Station 2', N'UT County', @Lake2, N'UT MAP Lake 2', 1, 998102);
+-- the schema script gives sid no IDENTITY (production has one): give it, find the row by MLI
 DECLARE @Sid940102 int = (SELECT sid FROM dbo.WaterStation WHERE MLI = @Mli2);
 INSERT INTO dbo.fish_location (station_Id, fish_Id, today, stamp) VALUES (@St2, @Fish2, 55, GETUTCDATE());
 INSERT INTO env.StationState (sid, mli, ts, discharge) VALUES (@Sid940102, @Mli2, SYSUTCDATETIME(), 3.5);
@@ -170,9 +170,9 @@ SELECT TOP 1 @Fish3 = fish_id, @FishName3 = fish_name FROM dbo.fish ORDER BY fis
 
 INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake3, 2, N'UT MAP Lake 3');
 INSERT INTO dbo.lake_fish (lake_fish_id, lake_id, fish_id) VALUES (NEWID(), @Lake3, @Fish3);
-INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, locDesc, locType, locName, county, lakeId, lakeName, supported)
-VALUES (@St3, @Mli3, 44.30, -79.30, 'CA', N'unit-test station', 2, N'UT MAP Station 3', N'UT County', @Lake3, N'UT MAP Lake 3', 1);
--- sid is an IDENTITY in the live table: let it be assigned and find the row by MLI
+INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, locDesc, locType, locName, county, lakeId, lakeName, supported, sid)
+VALUES (@St3, @Mli3, 44.30, -79.30, 'CA', N'unit-test station', 2, N'UT MAP Station 3', N'UT County', @Lake3, N'UT MAP Lake 3', 1, 998103);
+-- the schema script gives sid no IDENTITY (production has one): give it, find the row by MLI
 DECLARE @Sid940103 int = (SELECT sid FROM dbo.WaterStation WHERE MLI = @Mli3);
 INSERT INTO dbo.fish_location (station_Id, fish_Id, today, stamp) VALUES (@St3, @Fish3, 55, GETUTCDATE());
 
@@ -231,9 +231,9 @@ SELECT TOP 1 @Other4 = fish_id, @OtherName4 = fish_name FROM dbo.fish WHERE fish
 
 INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake4, 2, N'UT MAP Lake 4');
 INSERT INTO dbo.lake_fish (lake_fish_id, lake_id, fish_id) VALUES (NEWID(), @Lake4, @Fish4);
-INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, locDesc, locType, locName, county, lakeId, lakeName, supported)
-VALUES (@St4, @Mli4, 44.40, -79.40, 'CA', N'unit-test station', 2, N'UT MAP Station 4', N'UT County', @Lake4, N'UT MAP Lake 4', 1);
--- sid is an IDENTITY in the live table: let it be assigned and find the row by MLI
+INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, locDesc, locType, locName, county, lakeId, lakeName, supported, sid)
+VALUES (@St4, @Mli4, 44.40, -79.40, 'CA', N'unit-test station', 2, N'UT MAP Station 4', N'UT County', @Lake4, N'UT MAP Lake 4', 1, 998104);
+-- the schema script gives sid no IDENTITY (production has one): give it, find the row by MLI
 DECLARE @Sid940104 int = (SELECT sid FROM dbo.WaterStation WHERE MLI = @Mli4);
 INSERT INTO dbo.fish_location (station_Id, fish_Id, today, stamp) VALUES (@St4, @Fish4, 55, GETUTCDATE());
 INSERT INTO env.StationState (sid, mli, ts, discharge) VALUES (@Sid940104, @Mli4, SYSUTCDATETIME(), 3.5);
@@ -285,9 +285,9 @@ SET @tStart = SYSUTCDATETIME();
 SELECT TOP 1 @Fish = fish_id, @FishName = fish_name FROM dbo.fish ORDER BY fish_id;
 INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake, 2, N'UT MAP Lake');
 INSERT INTO dbo.lake_fish (lake_fish_id, lake_id, fish_id) VALUES (NEWID(), @Lake, @Fish);
-INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, state, locDesc, locType, locName, county, lakeId, lakeName, supported)
-VALUES (@StA, 'UT_MAP_5', 49.8, -92.8, 'CA', 'ON', N'unit-test station', 2, N'UT MAP Station 5', N'UT County', @Lake, N'UT MAP Lake', 1);
--- sid is an IDENTITY in the live table: let it be assigned and find the row by MLI
+INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, state, locDesc, locType, locName, county, lakeId, lakeName, supported, sid)
+VALUES (@StA, 'UT_MAP_5', 49.8, -92.8, 'CA', 'ON', N'unit-test station', 2, N'UT MAP Station 5', N'UT County', @Lake, N'UT MAP Lake', 1, 998105);
+-- the schema script gives sid no IDENTITY (production has one): give it, find the row by MLI
 DECLARE @Sid940105 int = (SELECT sid FROM dbo.WaterStation WHERE MLI = 'UT_MAP_5');
 INSERT INTO dbo.fish_location (station_Id, fish_Id, today, stamp) VALUES (@StA, @Fish, 55, GETUTCDATE());
 INSERT INTO env.StationState (sid, mli, ts, discharge) VALUES (@Sid940105, 'UT_MAP_5', SYSUTCDATETIME(), 3.5);
@@ -338,9 +338,9 @@ SET @tStart = SYSUTCDATETIME();
 SELECT TOP 1 @Fish = fish_id, @FishName = fish_name FROM dbo.fish ORDER BY fish_id;
 INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake, 2, N'UT MAP Lake');
 INSERT INTO dbo.lake_fish (lake_fish_id, lake_id, fish_id) VALUES (NEWID(), @Lake, @Fish);
-INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, state, locDesc, locType, locName, county, lakeId, lakeName, supported)
-VALUES (@StA, 'UT_MAP_6', 45.4, -78.0, 'CA', 'QC', N'unit-test station', 2, N'UT MAP Station 6', N'UT County', @Lake, N'UT MAP Lake', 1);
--- sid is an IDENTITY in the live table: let it be assigned and find the row by MLI
+INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, state, locDesc, locType, locName, county, lakeId, lakeName, supported, sid)
+VALUES (@StA, 'UT_MAP_6', 45.4, -78.0, 'CA', 'QC', N'unit-test station', 2, N'UT MAP Station 6', N'UT County', @Lake, N'UT MAP Lake', 1, 998106);
+-- the schema script gives sid no IDENTITY (production has one): give it, find the row by MLI
 DECLARE @Sid940106 int = (SELECT sid FROM dbo.WaterStation WHERE MLI = 'UT_MAP_6');
 INSERT INTO dbo.fish_location (station_Id, fish_Id, today, stamp) VALUES (@StA, @Fish, 55, GETUTCDATE());
 INSERT INTO env.StationState (sid, mli, ts, discharge) VALUES (@Sid940106, 'UT_MAP_6', SYSUTCDATETIME(), 3.5);
@@ -391,16 +391,16 @@ SET @tStart = SYSUTCDATETIME();
 SELECT TOP 1 @Fish = fish_id, @FishName = fish_name FROM dbo.fish ORDER BY fish_id;
 INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake, 2, N'UT MAP Lake');
 INSERT INTO dbo.lake_fish (lake_fish_id, lake_id, fish_id) VALUES (NEWID(), @Lake, @Fish);
-INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, state, locDesc, locType, locName, county, lakeId, lakeName, supported)
-VALUES (@StA, 'UT_MAP_7', 44.0, -80.0, 'CA', 'ON', N'unit-test station', 2, N'UT MAP Station 7', N'UT County', @Lake, N'UT MAP Lake', 1);
--- sid is an IDENTITY in the live table: let it be assigned and find the row by MLI
+INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, state, locDesc, locType, locName, county, lakeId, lakeName, supported, sid)
+VALUES (@StA, 'UT_MAP_7', 44.0, -80.0, 'CA', 'ON', N'unit-test station', 2, N'UT MAP Station 7', N'UT County', @Lake, N'UT MAP Lake', 1, 998107);
+-- the schema script gives sid no IDENTITY (production has one): give it, find the row by MLI
 DECLARE @Sid940107 int = (SELECT sid FROM dbo.WaterStation WHERE MLI = 'UT_MAP_7');
 INSERT INTO dbo.fish_location (station_Id, fish_Id, today, stamp) VALUES (@StA, @Fish, 55, GETUTCDATE());
 INSERT INTO env.StationState (sid, mli, ts, discharge) VALUES (@Sid940107, 'UT_MAP_7', SYSUTCDATETIME(), 3.5);
 INSERT INTO env.StationDay (sid, dt) VALUES (@Sid940107, CAST(SYSUTCDATETIME() AS date));
-INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, state, locDesc, locType, locName, county, lakeId, lakeName, supported)
-VALUES (@StB, 'UT_MAP_8', 42.5, -79.5, 'US', 'NY', N'unit-test station', 2, N'UT MAP Station 8', N'UT County', @Lake, N'UT MAP Lake', 1);
--- sid is an IDENTITY in the live table: let it be assigned and find the row by MLI
+INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, state, locDesc, locType, locName, county, lakeId, lakeName, supported, sid)
+VALUES (@StB, 'UT_MAP_8', 42.5, -79.5, 'US', 'NY', N'unit-test station', 2, N'UT MAP Station 8', N'UT County', @Lake, N'UT MAP Lake', 1, 998108);
+-- the schema script gives sid no IDENTITY (production has one): give it, find the row by MLI
 DECLARE @Sid940108 int = (SELECT sid FROM dbo.WaterStation WHERE MLI = 'UT_MAP_8');
 INSERT INTO dbo.fish_location (station_Id, fish_Id, today, stamp) VALUES (@StB, @Fish, 55, GETUTCDATE());
 INSERT INTO env.StationState (sid, mli, ts, discharge) VALUES (@Sid940108, 'UT_MAP_8', SYSUTCDATETIME(), 3.5);
