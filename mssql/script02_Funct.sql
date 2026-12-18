@@ -5198,11 +5198,12 @@ GO
 -- fn_default_latest_catch_json : a cut-down sibling of fn_catch_memo_json -- same single-JSON-object
 -- shape, but for the "Latest Catch" card on Default.aspx (replaces the old "Recently Edited" /
 -- "Latest Waters" cards there) instead of the admin "Download JSON" export: just the fields the
--- compact homepage card needs (note, display date, water body, one photo). The photo's bytes are
--- embedded directly as base64 (catch_memo_photo_pic -- FOR JSON base64-encodes varbinary
--- automatically, same as fn_catch_memo_json), so the card is fully self-contained: Default.aspx
--- renders it as a data: URI and never has to make a second database round trip through
--- ~/Editor/HandlerImage.ashx (which itself re-queries the DB per photo) just to show this one image.
+-- compact homepage card needs (note, display date, water body, one photo). The photo is referenced by
+-- catch_memo_photo_id, which Default.aspx shows through ~/Editor/HandlerImage.ashx?catchphoto=<id>
+-- (cacheable by the browser). catch_memo_photo_pic (base64 via FOR JSON) is filled ONLY when the chosen
+-- photo has no id, as a fallback the page renders as a data: URI; otherwise it is present as null.
+-- 2026-12-17: the bytes used to be embedded always -- ~313K chars (~626 KB NVARCHAR) per home page
+-- view that the page then threw away, 0.5-3 s on the wire to WinHost. See unit_test@DefaultLatestCatch.sql.
 -- Applies the same public/complete visibility rule as the guest branch of fn_catch_memo_list -- a
 -- private memo, or an incomplete draft (no catch date AND no visible photo), is never returned --
 -- plus a non-empty-note requirement on top. catch_memo_photo_id/_pic are the memo's single "best"
@@ -5224,7 +5225,7 @@ BEGIN
             m.catch_memo_text,
             COALESCE(CAST(m.catch_memo_catch_date AS DATE), CAST(m.catch_memo_created AS DATE)) AS catch_memo_display_date,
             best.catch_memo_photo_id,
-            best.catch_memo_photo_pic
+            CASE WHEN best.catch_memo_photo_id IS NULL THEN best.catch_memo_photo_pic END AS catch_memo_photo_pic
         FROM dbo.catch_memo m
         LEFT JOIN dbo.Lake l ON l.Lake_id = m.catch_memo_lake_id
         OUTER APPLY (

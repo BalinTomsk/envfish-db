@@ -1791,7 +1791,9 @@ GO
 
 -- ============================================================================
 -- TEST 40: fn_default_latest_catch_json picks the memo's most-liked non-hidden photo
---          (a hidden photo is never eligible even if it would otherwise rank first)
+--          (a hidden photo is never eligible even if it would otherwise rank first).
+--          Since 2026-12-17 a photo with an id is referenced by id only -- its bytes are not
+--          embedded (see unit_test@DefaultLatestCatch.sql).
 -- ============================================================================
 BEGIN TRAN CM_Test40
     declare @test_name sysname = N'CM_Test40 [fn_default_latest_catch_json] : picks the most-liked non-hidden photo'
@@ -1842,10 +1844,10 @@ SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
 
 -- 3. result verification
 
-IF @PhotoOut IS NULL OR @PhotoOut <> @P2 OR @PhotoPicDecoded IS NULL OR @PhotoPicDecoded <> 0x02
-   RAISERROR ('TEST 40 FAIL [%dms]: expected the most-liked non-hidden photo p2 with its bytes embedded, got id=%s', 16, -1, @ElapsedMs, @PhotoOutStr)
+IF @PhotoOut IS NULL OR @PhotoOut <> @P2 OR @PhotoPicDecoded IS NOT NULL
+   RAISERROR ('TEST 40 FAIL [%dms]: expected the most-liked non-hidden photo p2 by id with no bytes embedded, got id=%s', 16, -1, @ElapsedMs, @PhotoOutStr)
 ELSE
-    print 'TEST 40 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: most-liked non-hidden photo id + bytes embedded; hidden-but-liked photo skipped'
+    print 'TEST 40 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: most-liked non-hidden photo id returned (bytes not embedded); hidden-but-liked photo skipped'
 
 ROLLBACK TRAN CM_Test40
 GO

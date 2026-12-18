@@ -2,6 +2,16 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-17: **`fn_default_latest_catch_json`: photo bytes only when the photo has no id.** The home page "Latest
+  Catch" card (FishTracker `Default.aspx.cs` `_Default.LoadLatestCatch`) shows its photo through
+  `Editor/HandlerImage.ashx?catchphoto=<id>`, yet the function always embedded `catch_memo_photo_pic` as base64:
+  ~313K chars (~626 KB NVARCHAR) per home page view, of which the page used ~1K -- 0.5-3 s on the wire to WinHost.
+  Now `catch_memo_photo_pic` is filled only when the chosen photo has no `catch_memo_photo_id` (still present, as
+  null, otherwise); every other field and the selection rules are unchanged. Tests: new
+  `unit_test@DefaultLatestCatch.sql` (3; TEST 1-2 failed first, all pass now); CatchMemo TEST 40 now expects the id
+  without bytes. Full run: no new failures (the existing EnvForecast / CatchMemo 43-44 failures are unchanged).
+  Applied 2026-12-17 to local envionx, CTRL envionx and production (WinHost s31 `DB_111487_fish`) with the same
+  definition; production result 312,907 -> 1,077 chars, ~300-650 ms -> ~80 ms per call, card fields identical.
 - 2026-12-15: **envmap `park`: the rest of PAD-US 4.1 (Easement, Designation, Proclamation, Marine).**
   `park_load.py padus --class easement|designation|proclamation|marine|rest` reads USGS's public combined PAD-US 4.1
   feature service on ArcGIS Online (`Protection_Mechanism_Category_PADUS`, all five classes in one layer, FeatClass
