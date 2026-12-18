@@ -2,8 +2,7 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
-- 2026-12-17: **Unit tests: 0 failures (769 PASS); `fn_river_list` / `fn_river_sym` fast; WaterStation nullability as on
-  production.** `fn_river_list` and `fn_river_sym` pick the ids from `lake` + `Tributaries` first and read `vw_lake` for
+- 2026-12-17: **Unit tests: 0 failures (769 PASS); `fn_river_list` / `fn_river_sym` fast.** `fn_river_list` and `fn_river_sym` pick the ids from `lake` + `Tributaries` first and read `vw_lake` for
   the page only (a grid page: 25-30 s -> under 0.5 s on production through docapi); `fn_river_list` numbers rows by
   name, so its pages no longer repeat or skip rows (was `ORDER BY (SELECT 1)`; also fixes the `RscRiverList` pager).
   The water-list JSON wrappers are `WITH INLINE = OFF` (inlined they took 25 s), `fn_water_list_near_json` pre-filters
@@ -22,10 +21,9 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   `fn_water_list_json(@country, @state, @locType, @letter, @page)` (wraps `fn_river_list`),
   `fn_water_list_search_json(@search)` (wraps `SearchLakeList`), `fn_water_list_near_json(@lat, @lon, @radius_km)` (was
   the page's own query on `vw_lake`) and `fn_lake_last_edited_json()` (was `SELECT TOP 1 … FROM lake ORDER BY stamp`
-  in the page). Called by docapi `WaterListController` (`/api/v1/river/list*`, cached 10 minutes), so the page reads
+  in the page). Called by docapi `WaterListController` (`/api/v1/river/list*`, cached in memory; no expiry since docapi 1.58.1), so the page reads
   no SQL Server. Lists are always arrays (`[]`, never NULL). Tests: new `unit_test@WaterList.sql` (6; all failed
-  first, pass now). Full run: 751 PASS, no new failures. **Not yet applied** to CTRL or production; apply before docapi
-  1.58.0 is deployed.
+  first, pass now). Applied 2026-12-17 to local, CTRL and production.
 - 2026-12-17: **`fn_default_latest_catch_json`: photo bytes only when the photo has no id.** The home page "Latest
   Catch" card (FishTracker `Default.aspx.cs` `_Default.LoadLatestCatch`) shows its photo through
   `Editor/HandlerImage.ashx?catchphoto=<id>`, yet the function always embedded `catch_memo_photo_pic` as base64:
@@ -36,6 +34,14 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   without bytes. Full run: no new failures (the existing EnvForecast / CatchMemo 43-44 failures are unchanged).
   Applied 2026-12-17 to local envionx, CTRL envionx and production (WinHost s31 `DB_111487_fish`) with the same
   definition; production result 312,907 -> 1,077 chars, ~300-650 ms -> ~80 ms per call, card fields identical.
+- 2026-12-16: **Regulations: country level + `reg_level`.** `fn_lake_regulation_editor_rules` and
+  `fn_lake_regulation_view_rules` also return country-wide rules (Lake_id, zone_id and state NULL) of the water body's
+  country (source country, else mouth country); the view function keeps the species filter for them, as for zone and
+  province rules. Both return `reg_level` (1 water body, 2 zone, 3 province/state, 4 country), which the editor and the
+  public Regulations tab group by, every level shown with "no rules" when empty. Tests `unit_test@RegulationLevels.sql`
+  (5; all failed before the change). Applied to CTRL envionx 2026-12-16; not on production. CTRL holds no country-wide
+  rules yet, and none for Alberta. Unrelated failures in the same run (CatchMemo 44, Env*, MapLocation, UserFollow,
+  UserSpot, FishReasoningJson) are already on main.
 - 2026-12-15: **envmap `park`: the rest of PAD-US 4.1 (Easement, Designation, Proclamation, Marine).**
   `park_load.py padus --class easement|designation|proclamation|marine|rest` reads USGS's public combined PAD-US 4.1
   feature service on ArcGIS Online (`Protection_Mechanism_Category_PADUS`, all five classes in one layer, FeatClass
@@ -205,6 +211,16 @@ counts match CTRL: the Manitoba sample lake lost the Ontario zone-4 rule.
   loaded unit). Shapes 2-D, SRID 4326, long-lat on load. Tables only: no loader, read function or write procedure yet.
   Tests: EnvmapSchema 1 counts 13 tables; new `unit_test@EnvmapHydro.sql` (8); all 58 envmap tests PASS in a throwaway
   db. Applied 2026-12-14 on mysql-local envmap (`USE envmap`, binlog on), replicated and checked on the droplet.
+
+- 2026-12-14: **LIO fishing access points tied to water bodies by SHAPE: `dbo.sp_spot_set_lake`.** The name-only link reached 1,159 of
+  2,430 points; CTRL's Ontario work database `[on]` has the NHN lake polygons (`lk` / `waterbody`, a polygon's `name_id` is
+  `dbo.Lake.lake_id` without dashes). `ontario_spots/Link-LioSpotsByShape.ps1` takes the polygons within ~330 m of a point and picks one
+  whose lake name is in the site name (longest, then nearest), else the nearest within ~100 m; the links arrive as JSON through the new
+  `dbo.sp_spot_set_lake(@source, @json, @updated OUT)` (production has no `[on]`). Test `unit_test@SpotSetLake.sql` (5).
+  **Applied to CTRL envionx and production**: 1,036 spots changed (953 newly tied, 83 corrected), 2,112 of 2,430 tied to a lake, identical
+  on both, second run 0. First done on CTRL 2026-11-09; CTRL and this repo's uncommitted copy were later found reverted, so the procedure,
+  test and CTRL links were restored before the production run. Production rollback list (lake ids before):
+  `F:\envionx\data\spots_on\lio_lake_before_shapes_PROD.csv`.
 
 - 2026-12-08: **Comments on a water body (`lake_comment`, envfish-droid P4-02).** The portal had comments only under a
   catch log (`catch_memo_comment`); this is the same thread on `dbo.lake`. New table `dbo.lake_comment` (v7 id, text

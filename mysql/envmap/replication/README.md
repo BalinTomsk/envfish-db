@@ -58,15 +58,25 @@ docker start envmap-tunnel
 
 ## Channels
 
-Started from the sources' binlog positions at setup time (`SOURCE_AUTO_POSITION = 0`): both copies were already
-identical, loaded from the same export with the binlog off, so nothing older may be replayed. GTID still stops a
-change from looping back: a server skips a transaction whose GTID it has already executed (its own, coming back).
+Both channels use GTID auto-positioning (`SOURCE_AUTO_POSITION = 1`) since 2026-12-16: after any restart, clean or
+not, a replica asks its source for exactly the transactions it has not executed, so it cannot resume in the middle of
+one (see incident 2026-12-15). Auto-positioning needs every GTID the replica lacks to still be in the source's
+binlogs: the droplet keeps 2 days, local 30. GTID also stops a change from looping back: a server skips a
+transaction whose GTID it has already executed (its own, coming back).
+
+They were first started on 2026-12-03 from the sources' binlog positions (`SOURCE_AUTO_POSITION = 0`, see Setup
+record): both copies were identical, loaded from the same export with the binlog off, so nothing older could be
+replayed. A new setup from such a load can start the same way and switch to auto-position once both run:
 
 ```
 CHANGE REPLICATION SOURCE TO SOURCE_HOST = '<droplet: 127.0.0.1 | local: envmap-tunnel>', SOURCE_PORT = 3407, SOURCE_USER = 'repl_envmap',
     SOURCE_PASSWORD = '<secrets>', SOURCE_SSL = 1, SOURCE_LOG_FILE = '<file>', SOURCE_LOG_POS = <pos>
     FOR CHANNEL 'envmap';
 CHANGE REPLICATION FILTER REPLICATE_DO_DB = (envmap) FOR CHANNEL 'envmap';
+START REPLICA FOR CHANNEL 'envmap';
+-- once both channels run and @@gtid_executed is the same on both servers:
+STOP REPLICA FOR CHANNEL 'envmap';
+CHANGE REPLICATION SOURCE TO SOURCE_AUTO_POSITION = 1 FOR CHANNEL 'envmap';
 START REPLICA FOR CHANNEL 'envmap';
 ```
 
@@ -109,3 +119,16 @@ channel applied 8 droplet transactions (GTIDs bff3...:215426-215433: `envdata.st
 `water_reading`) to the **local** envdata, then stopped on error 1032. The droplet was not affected (its filter was
 still loaded). Fixed as described above; stop/start of both containers, tunnel first, resumed both channels unaided.
 A Windows reboot has not been tested since.
+
+## Incident 2026-12-15 (both channels switched to auto-position)
+
+Both containers restarted at 22:08:55 (unclean: InnoDB crash recovery). The local channel, still position-based,
+resumed at droplet `binlog.000030:326911301`, between the Gtid event of `bff3...:13118281` and its `BEGIN`, so the
+`BEGIN` arrived without a GTID and the applier stopped on error 1782 (`GTID_NEXT cannot be set to ANONYMOUS`).
+That transaction (envdata, filtered) was already applied locally (`bff3...:1-13120002`); nothing was lost.
+Fixed on 12-16 by `CHANGE REPLICATION SOURCE TO SOURCE_AUTO_POSITION = 1 FOR CHANNEL 'envmap'` on the **local**
+server, which resumes by GTID and avoids this after any restart. The droplet channel was switched the same way on
+12-16, once both servers showed the same `@@gtid_executed` (`6644...:1-49499, bff3...:1-14018891`) and local had
+purged no binlogs; both channels `Yes/Yes`, 0 s behind afterwards. The droplet's
+`performance_schema.replication_applier_filters` shows its filter as `CHANGE_REPLICATION_FILTER_FOR_CHANNEL` (set
+2026-12-03, no restart since); its option file (table above) loads it at the next start.
