@@ -1194,7 +1194,7 @@ BEGIN
                 AND m.side IN (16,32) AND t.side IN (16,32)
     END
     -- if changed lake the inforce to change linked points
-    UPDATE rv SET rv.zone = (CASE WHEN lk.country=rv.Country AND lk.State = rv.State THEN lk.zone END), rv.elevation = lk.elevation
+    UPDATE rv SET rv.zone = (CASE WHEN lk.country=rv.Country AND lk.State = rv.State AND lk.zone IS NOT NULL THEN lk.zone ELSE rv.zone END), rv.elevation = lk.elevation
         FROM Tributaries lk JOIN Tributaries rv ON lk.main_lake_id = rv.lake_id AND rv.lake_id <> rv.main_lake_id
             JOIN INSERTED i ON i.id = lk.id
             JOIN Lake l ON l.lake_id = lk.main_lake_id
