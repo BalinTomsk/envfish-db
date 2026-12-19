@@ -2,6 +2,12 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-19: **`dbo.fn_fish_species_list_json` and `dbo.fn_fish_species_search_json`** — the website's
+  `Editor/FishList.aspx` grid (`fn_get_fish_list_type` + a `fish_image` EXISTS) and its search box (`SearchFishList`)
+  as `{"items":[{num, fish_name, fish_latin, fish_id, has_image}]}`, for docapi 1.63.0 `GET /api/v1/fish/list` and
+  `/fish/list/search`, so the page runs no SQL itself. Test-first: `unit_test@FishSpeciesListJson.sql` (6 tests)
+  failed with the functions missing, then passed; full run 785 PASS, 0 FAIL.
+
 - 2026-12-17: **Unit tests: 0 failures (769 PASS); `fn_river_list` / `fn_river_sym` fast.** `fn_river_list` and `fn_river_sym` pick the ids from `lake` + `Tributaries` first and read `vw_lake` for
   the page only (a grid page: 25-30 s -> under 0.5 s on production through docapi); `fn_river_list` numbers rows by
   name, so its pages no longer repeat or skip rows (was `ORDER BY (SELECT 1)`; also fixes the `RscRiverList` pager).

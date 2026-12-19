@@ -1431,6 +1431,54 @@ begin
 end
 GO
 --------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_fish_species_list_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_fish_species_list_json
+GO
+-- The Editor/FishList.aspx species grid (2026-12-19): dbo.fn_get_fish_list_type(@fish_type) -- NULL or 0 = every
+-- species, else species whose fish_type holds the @fish_type bits -- in name order, with has_image (the species has
+-- a picture in dbo.fish_image, the admin's "º" mark). Always an object with an array, never NULL.
+--   {"items":[{"num":1,"fish_name":"...","fish_latin":"...","fish_id":"...","has_image":true}]}
+-- Called by: docapi GET /api/v1/fish/list (JdbcFishQueryRepository.speciesList).
+--   SELECT dbo.fn_fish_species_list_json(1)
+CREATE FUNCTION dbo.fn_fish_species_list_json( @fish_type int )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    DECLARE @items nvarchar(max) =
+    (
+        SELECT t.num, t.fish_name, t.fish_latin, t.fish_id
+             , CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.fish_image i WHERE i.fish_id = t.fish_id) THEN 1 ELSE 0 END AS bit) AS has_image
+          FROM dbo.fn_get_fish_list_type(@fish_type) t
+         ORDER BY t.num
+           FOR JSON PATH, INCLUDE_NULL_VALUES
+    );
+    RETURN N'{"items":' + ISNULL(@items, N'[]') + N'}';
+END
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_fish_species_search_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_fish_species_search_json
+GO
+-- The Editor/FishList.aspx search box (2026-12-19): dbo.SearchFishList(@search) -- name, Latin name and alt_name
+-- synonyms -- best match first, with has_image. Same item keys as dbo.fn_fish_species_list_json.
+-- Called by: docapi GET /api/v1/fish/list/search (JdbcFishQueryRepository.speciesSearch).
+--   SELECT dbo.fn_fish_species_search_json('pike')
+CREATE FUNCTION dbo.fn_fish_species_search_json( @search varchar(64) )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    DECLARE @items nvarchar(max) =
+    (
+        SELECT s.num, s.fish_name, s.fish_latin, s.fish_id
+             , CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.fish_image i WHERE i.fish_id = s.fish_id) THEN 1 ELSE 0 END AS bit) AS has_image
+          FROM dbo.SearchFishList(@search) s
+         ORDER BY s.irank ASC, s.num ASC
+           FOR JSON PATH, INCLUDE_NULL_VALUES
+    );
+    RETURN N'{"items":' + ISNULL(@items, N'[]') + N'}';
+END
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------
 --------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_only_river_list' AND xtype = 'IF')
     DROP function dbo.fn_only_river_list
