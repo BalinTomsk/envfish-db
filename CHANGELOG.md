@@ -2,6 +2,13 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-19: **`dbo.fn_fish_viewer_json`** — everything one view of the website's `Resources/wfFishViewer.aspx`
+  read with eight queries (fn_edit_fish_general, the fn_fish_image_gallery ids without bytes, the fn_fish_document
+  check, the fn_read_fish_edit_list habitat row, vw_read_fish_zoo, vw_read_fish_spawn, fn_fish_spawn,
+  vw_editor_fish_food) as one JSON document, for docapi 1.65.0 `GET /api/v1/fish/viewer/{guid}`, so the page runs no
+  SQL itself. Photos keep coming from `dbo.fn_fish_image_handler` (docapi `/fish/photo`). Existing objects only
+  underneath; no schema change. Test-first: `unit_test@FishViewerJson.sql` (5 tests); full run 797 PASS, 0 FAIL.
+
 - 2026-12-19: **`dbo.fn_lake_viewer_json` and `dbo.fn_lake_image_pic`** — everything one view of the website's
   `Resources/wfRiverViewer.aspx` read with ~30 queries (fn_lake_view_info's XML, the vw_lake source/mouth row, the
   Regulations-tab check, through river / lakes, catch positions the viewer may see, stations, photos without bytes,

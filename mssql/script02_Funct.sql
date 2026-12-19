@@ -6188,6 +6188,90 @@ BEGIN
 END
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_fish_viewer_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_fish_viewer_json
+GO
+-- fn_fish_viewer_json : everything one view of Resources/wfFishViewer.aspx (the public species page) reads, as one
+-- document (2026-12-19), so the page takes it from docapi and runs no SQL Server query itself. Each member is one of
+-- the page's old reads, under the SQL column names it used:
+--   general       the dbo.fn_edit_fish_general row: name, Latin name, description, uses, distribution area and the
+--                 default picture (fish_image_id with its gender/juvenile state)
+--   images        [{fish_image_id, fish_image_gender, fish_image_juvenile}] of dbo.fn_fish_image_gallery, newest id
+--                 first, no bytes (dbo.fn_fish_image_handler serves one)
+--   has_document  the species has a PDF (dbo.fn_fish_document), no bytes
+--   habitat       the dbo.fn_read_fish_edit_list row: water_type, habitat, feedsOver, fish_Type, fish_ability and the
+--                 temperature / pH / depth / hardness ranges
+--   zoo           the first dbo.vw_read_fish_zoo row: sizes, longevity, colours and the morphology texts
+--   spawn         the first dbo.vw_read_fish_spawn row (a seasonal rule): months, habitat, spawnsOver, temperature and
+--                 depth
+--   spawn_detail  the dbo.fn_fish_spawn row: spawning ages, egg counts, description and location
+--   food          the dbo.vw_editor_fish_food row: food habitat, insects, animals, crustaceans and the note
+-- A member is null when its source has no row. NULL when the fish is not in dbo.fish.
+-- Called by: docapi GET /api/v1/fish/viewer/{guid} (JdbcFishQueryRepository.viewer).
+--     SELECT dbo.fn_fish_viewer_json('5f151b6f-afcf-45a7-926f-b9b96435e8e6');
+CREATE FUNCTION dbo.fn_fish_viewer_json( @fish uniqueidentifier )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM dbo.vw_editor_fish_food WHERE fish_id = @fish)
+        RETURN NULL;
+
+    DECLARE @fish_text varchar(36) = CAST(@fish AS varchar(36));
+
+    RETURN
+    (
+        SELECT
+            JSON_QUERY((
+                SELECT TOP 1 g.fish_name, g.fish_latin, g.fish_description, g.fish_uses, g.fish_distribution_area,
+                       g.fish_image_id, g.fish_image_gender, g.fish_image_juvenile
+                FROM dbo.fn_edit_fish_general(@fish_text) g
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS general,
+            JSON_QUERY(ISNULL((
+                SELECT i.fish_image_id, i.fish_image_gender, i.fish_image_juvenile
+                FROM dbo.fn_fish_image_gallery(@fish) i
+                ORDER BY i.fish_image_id DESC
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS images,
+            CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.fn_fish_document(@fish)) THEN 1 ELSE 0 END AS bit) AS has_document,
+            JSON_QUERY((
+                SELECT TOP 1 h.water_type, h.habitat, h.feedsOver, h.fish_Type, h.fish_ability,
+                       h.tmL, h.tmH, h.phL, h.phH, h.depthMin, h.depthMax, h.HardnessL, h.HardnessH
+                FROM dbo.fn_read_fish_edit_list() h
+                WHERE h.fish_id = @fish
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS habitat,
+            JSON_QUERY((
+                SELECT TOP 1 z.fish_max_length, z.fish_max_weight, z.fish_avg_length, z.fish_avg_weight, z.Longevity,
+                       z.natural_color, z.body, z.fin, z.shape, z.Counts, z.external_morphology, z.internal_morphology
+                FROM dbo.vw_read_fish_zoo z
+                WHERE z.fish_id = @fish
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS zoo,
+            JSON_QUERY((
+                SELECT TOP 1 s.periodStart, s.periodEnd, s.habitat, s.spawnsOver, s.tmL, s.tmH,
+                       s.fish_spawnDepth_min, s.fish_spawnDepth_max
+                FROM dbo.vw_read_fish_spawn s
+                WHERE s.fish_id = @fish
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS spawn,
+            JSON_QUERY((
+                SELECT TOP 1 d.fish_spawn_age_male, d.fish_spawn_age_female, d.fish_spawn_eggs_min, d.fish_spawn_eggs_max,
+                       d.fish_spawn_description, d.fish_spawn_location
+                FROM dbo.fn_fish_spawn(@fish) d
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS spawn_detail,
+            JSON_QUERY((
+                SELECT TOP 1 f.food_habitat, f.terrestrial_insects, f.terrestrial_animals, f.crustaceans, f.node_food_habitat
+                FROM dbo.vw_editor_fish_food f
+                WHERE f.fish_id = @fish
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS food
+        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+    );
+END
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
 --     SELECT dbo.fn_lake_view_json('a55caadf-2892-e811-9104-00155d007b12');
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_view_json' AND xtype = 'FN')
     DROP function dbo.fn_lake_view_json
