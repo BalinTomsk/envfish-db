@@ -2,6 +2,14 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-19: **`dbo.fn_lake_regulations_viewer_json`** — everything one view of the website's
+  `Resources/wfRiverViewRegulations.aspx` (the Regulations tab) read with up to four queries (fn_river_view_regulations,
+  the page's vw_lake + states header fallback, the first fn_GetAllLakeZones zone, fn_lake_regulation_view_rules) as one
+  JSON document, the same for every viewer, for docapi 1.67.0 `GET /api/v1/river/regulations/{guid}`, so the page runs
+  no SQL itself. `header` / `first_zone` are only filled when the fn_river_view_regulations row is missing, as the page
+  did. Existing objects only underneath; no schema change. Test-first: `unit_test@LakeRegulationsViewerJson.sql`
+  (4 tests) failed with the function missing, then passed; full run 806 PASS, 0 FAIL.
+
 - 2026-12-19: **`dbo.fn_lake_fishing_viewer_json`** — everything one view of the website's
   `Resources/wfRiverViewFishing.aspx` (the Fishing tab and its Catch Log) read with 3 queries plus 3 per memo
   (fn_river_view_fishing, the Regulations-tab check, fn_catch_memo_pending_clone_id, fn_catch_memo_list, and per memo

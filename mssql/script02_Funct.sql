@@ -7641,6 +7641,68 @@ AS RETURN
                 OR (r.zone_id IS NULL AND r.state=(SELECT state FROM st))
                 OR (r.zone_id IS NULL AND r.state IS NULL AND r.country=(SELECT country FROM st))))
 GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_regulations_viewer_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_lake_regulations_viewer_json
+GO
+-- fn_lake_regulations_viewer_json : everything one view of Resources/wfRiverViewRegulations.aspx (the public Regulations
+-- tab) reads, as one document (2026-12-19), so the page takes it from docapi and runs no SQL Server query itself. The
+-- same for every viewer. Each member is one of the page's old reads, under the SQL column names it used:
+--   river      the dbo.fn_river_view_regulations row (description, stateCountry, lake_name, zone, location, stateName,
+--              stateRules, stateParkRules, stateResidentFee, stateNonResidentFee, regulations, IsException), or null
+--              when the water body has no source (side 16) row with a known province/state
+--   header     only when river is null: the page's fallback header, dbo.vw_lake + dbo.states (lake_name, st,
+--              lake_country, stateName, country, rules, resident_fee, non_resident_fee, park_rules); no 'ON' fallback
+--   first_zone only when river is null: the first dbo.fn_GetAllLakeZones zone (the zone badge)
+--   rules      dbo.fn_lake_regulation_view_rules, newest year first, then species (the page keeps the newest year
+--              per rule and groups them by reg_level)
+-- NULL when the water body is not in dbo.lake.
+-- Called by: docapi GET /api/v1/river/regulations/{guid} (JdbcRiverQueryRepository.regulations).
+--     SELECT dbo.fn_lake_regulations_viewer_json('0c61747e-849c-20c3-5ba4-2c626455a57a');
+CREATE FUNCTION dbo.fn_lake_regulations_viewer_json( @lake uniqueidentifier )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM dbo.lake WHERE lake_id = @lake)
+        RETURN NULL;
+
+    DECLARE @river nvarchar(max) =
+    (
+        SELECT TOP 1 r.[description], r.stateCountry, r.lake_name, r.zone, r.location, r.stateName, r.stateRules,
+               r.stateParkRules, r.stateResidentFee, r.stateNonResidentFee, r.regulations, r.IsException
+        FROM dbo.fn_river_view_regulations(@lake) r
+        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+    );
+
+    RETURN
+    (
+        SELECT
+            JSON_QUERY(@river) AS river,
+            JSON_QUERY(CASE WHEN @river IS NULL THEN (
+                SELECT TOP 1 l.lake_name, NULLIF(l.source_state, '') AS st, NULLIF(l.source_country, '') AS lake_country,
+                       s.name AS stateName, s.country, s.rules, s.resident_fee, s.non_resident_fee, s.park_rules
+                FROM dbo.vw_lake l
+                LEFT JOIN dbo.states s ON s.state = NULLIF(l.source_state, '')
+                                      AND s.country = ISNULL(NULLIF(l.source_country, ''), s.country)
+                WHERE l.lake_id = @lake
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            ) END) AS header,
+            CASE WHEN @river IS NULL
+                 THEN (SELECT TOP 1 z.zone_id FROM dbo.fn_GetAllLakeZones(@lake) z ORDER BY z.zone_id) END AS first_zone,
+            JSON_QUERY(ISNULL((
+                SELECT r.id, r.country, r.state, r.zone_id, r.Lake_id, r.fish_id, r.fish_name, r.reg_year,
+                       r.regulations_part, r.resident_type, r.regulations_date_start, r.regulations_start,
+                       r.regulations_date_end, r.regulations_end, r.regulations_sport, r.regulations_consr,
+                       r.possession_sport, r.possession_consr, r.min_length_cm, r.regulations_code, r.method_flags,
+                       r.regulations_text, r.regulations_link, r.reg_level
+                FROM dbo.fn_lake_regulation_view_rules(@lake) r
+                ORDER BY r.reg_year DESC, r.fish_name, r.id
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS rules
+        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+    );
+END
+GO
 
 SET QUOTED_IDENTIFIER ON
 GO
