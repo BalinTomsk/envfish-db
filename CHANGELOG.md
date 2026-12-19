@@ -2,6 +2,16 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-19: **`dbo.fn_lake_fishing_viewer_json`** — everything one view of the website's
+  `Resources/wfRiverViewFishing.aspx` (the Fishing tab and its Catch Log) read with 3 queries plus 3 per memo
+  (fn_river_view_fishing, the Regulations-tab check, fn_catch_memo_pending_clone_id, fn_catch_memo_list, and per memo
+  fn_catch_memo_photo_gallery without bytes, fn_catch_memo_comment_list and the species' fn_edit_fish_general hover
+  card) as one JSON document for one viewer, for docapi 1.66.0 `GET /api/v1/river/fishing/{guid}`, so the page runs
+  no SQL itself. The visibility rules stay in the existing functions (guests: no positions, no private memos, one
+  photo per memo). Photos keep coming from `dbo.fn_catch_memo_photo_handler` (docapi `/river/catch-photo`). Existing
+  objects only underneath; no schema change. Test-first: `unit_test@LakeFishingViewerJson.sql` (5 tests) failed with
+  the function missing, then passed; full run 802 PASS, 0 FAIL.
+
 - 2026-12-19: **`dbo.fn_fish_viewer_json`** — everything one view of the website's `Resources/wfFishViewer.aspx`
   read with eight queries (fn_edit_fish_general, the fn_fish_image_gallery ids without bytes, the fn_fish_document
   check, the fn_read_fish_edit_list habitat row, vw_read_fish_zoo, vw_read_fish_spawn, fn_fish_spawn,

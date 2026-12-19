@@ -6272,6 +6272,86 @@ BEGIN
 END
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_fishing_viewer_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_lake_fishing_viewer_json
+GO
+-- fn_lake_fishing_viewer_json : everything one view of Resources/wfRiverViewFishing.aspx (the public Fishing tab and
+-- its Catch Log) reads for one viewer, as one document (2026-12-19), so the page takes it from docapi and runs no SQL
+-- Server query itself. Each member is one of the page's old reads, under the SQL column names it used:
+--   river            the dbo.fn_river_view_fishing row (stateCountry, description, lake_name, location, stateName,
+--                    stateRules, stateParkRules, stateResidentFee, stateNonResidentFee, regulations, zone), or null
+--   has_regulations  the Regulations tab has rules (dbo.fn_lake_regulation_view_rules, as ResDbLayer.HasRegulations)
+--   pending_clone_id dbo.fn_catch_memo_pending_clone_id(@viewer); null for a guest
+--   memos            dbo.fn_catch_memo_list(@lake, @viewer, @admin), newest catch first (the created date when there is
+--                    no catch date), each with
+--                      photos   dbo.fn_catch_memo_photo_gallery(memo, @viewer) by ord, then upload time; no bytes
+--                               (dbo.fn_catch_memo_photo_handler serves one)
+--                      comments dbo.fn_catch_memo_comment_list(memo), oldest first
+--                      preview_fish_name/_latin/_description/_image_id/_image_gender/_image_juvenile: the species'
+--                               dbo.fn_edit_fish_general row (its hover card), null for a free-text species
+-- The visibility rules stay in those functions: a guest gets no positions, no private memos and one photo per memo.
+-- Not the admin "Save JSON" export dbo.fn_lake_fishing_view_json (every memo, photos as base64, no viewer).
+-- NULL when the water body is not in dbo.lake.
+-- Called by: docapi GET /api/v1/river/fishing/{guid} (JdbcRiverQueryRepository.fishing).
+--     SELECT dbo.fn_lake_fishing_viewer_json('0c61747e-849c-20c3-5ba4-2c626455a57a', NULL, 0);
+CREATE FUNCTION dbo.fn_lake_fishing_viewer_json( @lake uniqueidentifier, @viewer uniqueidentifier, @admin bit )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM dbo.lake WHERE lake_id = @lake)
+        RETURN NULL;
+
+    RETURN
+    (
+        SELECT
+            JSON_QUERY((
+                SELECT TOP 1 r.stateCountry, r.[description], r.lake_name, r.location, r.stateName, r.stateRules,
+                       r.stateParkRules, r.stateResidentFee, r.stateNonResidentFee, r.regulations, r.zone
+                FROM dbo.fn_river_view_fishing(@lake) r
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS river,
+            CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.fn_lake_regulation_view_rules(@lake)) THEN 1 ELSE 0 END AS bit) AS has_regulations,
+            CASE WHEN @viewer IS NULL THEN NULL ELSE dbo.fn_catch_memo_pending_clone_id(@viewer) END AS pending_clone_id,
+            JSON_QUERY(ISNULL((
+                SELECT m.catch_memo_id, m.catch_memo_userid, m.catch_memo_fish_id, m.catch_memo_user_name,
+                       m.catch_memo_angler, m.catch_memo_title, m.catch_memo_species, m.catch_memo_fish_latin,
+                       m.catch_memo_text, m.catch_memo_method, m.catch_memo_tackle, m.catch_memo_lure,
+                       m.catch_memo_catch_date, m.catch_memo_lat, m.catch_memo_lon,
+                       m.catch_memo_weight, m.catch_memo_weight_unit, m.catch_memo_length, m.catch_memo_length_unit,
+                       m.catch_memo_released, m.catch_memo_private, m.can_edit, m.catch_memo_is_pb,
+                       m.catch_memo_weather_temp, m.catch_memo_weather_pressure, m.catch_memo_weather_text,
+                       m.catch_memo_water_temp, m.catch_memo_fish_status,
+                       g.fish_name           AS preview_fish_name,
+                       g.fish_latin          AS preview_fish_latin,
+                       g.fish_description    AS preview_fish_description,
+                       g.fish_image_id       AS preview_fish_image_id,
+                       g.fish_image_gender   AS preview_fish_image_gender,
+                       g.fish_image_juvenile AS preview_fish_image_juvenile,
+                       JSON_QUERY(ISNULL((
+                           SELECT p.catch_memo_photo_id, p.catch_memo_photo_description, p.catch_memo_photo_author,
+                                  p.like_count, p.viewer_liked
+                           FROM dbo.fn_catch_memo_photo_gallery(m.catch_memo_id, @viewer) p
+                           ORDER BY p.catch_memo_photo_ord, p.catch_memo_photo_stamp
+                           FOR JSON PATH, INCLUDE_NULL_VALUES
+                       ), N'[]')) AS photos,
+                       JSON_QUERY(ISNULL((
+                           SELECT c.catch_memo_comment_id, c.catch_memo_comment_userid, c.catch_memo_comment_user_name,
+                                  c.catch_memo_comment_text, c.catch_memo_comment_created, c.catch_memo_comment_deleted
+                           FROM dbo.fn_catch_memo_comment_list(m.catch_memo_id) c
+                           ORDER BY c.catch_memo_comment_created, c.catch_memo_comment_id
+                           FOR JSON PATH, INCLUDE_NULL_VALUES
+                       ), N'[]')) AS comments
+                FROM dbo.fn_catch_memo_list(@lake, @viewer, @admin) m
+                OUTER APPLY dbo.fn_edit_fish_general(CAST(m.catch_memo_fish_id AS varchar(36))) g
+                ORDER BY COALESCE(m.catch_memo_catch_date, m.catch_memo_created) DESC, m.catch_memo_created DESC,
+                         m.catch_memo_id
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS memos
+        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+    );
+END
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
 --     SELECT dbo.fn_lake_view_json('a55caadf-2892-e811-9104-00155d007b12');
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_view_json' AND xtype = 'FN')
     DROP function dbo.fn_lake_view_json
