@@ -2,6 +2,16 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-19: **`dbo.fn_lake_viewer_json` and `dbo.fn_lake_image_pic`** — everything one view of the website's
+  `Resources/wfRiverViewer.aspx` read with ~30 queries (fn_lake_view_info's XML, the vw_lake source/mouth row, the
+  Regulations-tab check, through river / lakes, catch positions the viewer may see, stations, photos without bytes,
+  the water body's own rules, tributaries, close-by waters, fish chips with each species' hover card) as one JSON
+  document, and one lake photo's bytes, for docapi 1.64.0 `GET /api/v1/river/viewer/{guid}` and
+  `/river/photo/{imageId}`, so the page runs no SQL itself. Existing objects only underneath; no schema change.
+  Photos on the same stamp come newest id first, as the page showed them (TEST 3 covers it, written failing first).
+  Test-first: `unit_test@LakeViewerJson.sql` (7 tests) failed with the functions missing, then passed; full run
+  792 PASS, 0 FAIL.
+
 - 2026-12-19: **`dbo.fn_fish_species_list_json` and `dbo.fn_fish_species_search_json`** — the website's
   `Editor/FishList.aspx` grid (`fn_get_fish_list_type` + a `fish_image` EXISTS) and its search box (`SearchFishList`)
   as `{"items":[{num, fish_name, fish_latin, fish_id, has_image}]}`, for docapi 1.63.0 `GET /api/v1/fish/list` and
