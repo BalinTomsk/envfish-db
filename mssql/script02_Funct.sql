@@ -4645,10 +4645,11 @@ CREATE FUNCTION dbo.fn_SessionHandlerTodayConsumedPages (@ip4 VARCHAR(45), @host
 
         SELECT @result = ISNULL(SUM(ISNULL(counterPage, 0)), 0)
         FROM dbo.SessionHandler
-        WHERE CAST(startSess AS date) = CAST(GETUTCDATE() AS date)
+        WHERE activityDate = CAST(GETUTCDATE() AS date)
           AND host = @host
-          AND ISNULL(baned, 0) = 0
-          AND (@ip4 <> '''' AND ip4 = @ip4);
+          AND baned = 0
+          AND ip4 = @ip4
+          AND ip4 <> '';   -- required: without it the filtered indexes on ip4 cannot be used (see IsIpBanned)
 
         RETURN ISNULL(@result, 0);
     END
@@ -4676,6 +4677,15 @@ GO
     defaults to 30 days when the row is missing or unparsable, and 0 means "today's bans only".
     activityDate is PERSISTED and covered by IX_SessionHandler_Baned_Ip4, so the predicate stays a
     single index seek. Dates are UTC to match DF_SessionHandler_startSess and spRegisterPageHit.
+
+    "ip4 <> ''" is NOT redundant. That index is filtered on it, and SQL Server uses a filtered index only
+    when the query itself states the filter; the RETURN above does not count. Without it (until 2026-12-22)
+    each check scanned all 570k rows and deadlocked with the inserts of new visitors.
+
+    FORCESEEK names the seek because production's statistics on this table cannot be relied on: on
+    2026-12-22 they were from May (9,859 rows), the optimizer expected 167,011 rows for one IP and still
+    chose the scan. If the index is renamed or its key changes, change it here and in dbo.spPersistIpBan.
+    Also called by docapi JdbcIpBlockRepository (GET /api/v1/ip-block).
 */
 CREATE FUNCTION dbo.IsIpBanned( @ip4 VARCHAR(45) )
 RETURNS BIT
@@ -4694,9 +4704,10 @@ BEGIN
         SET @windowDays = 0;
 
     IF EXISTS (
-        SELECT 1 FROM dbo.SessionHandler
+        SELECT 1 FROM dbo.SessionHandler WITH (FORCESEEK (IX_SessionHandler_Baned_Ip4 (baned, ip4)))
          WHERE baned = 1
            AND ip4 = @ip4
+           AND ip4 <> ''
            AND activityDate >= DATEADD(day, -@windowDays, CAST(GETUTCDATE() AS date))
     )
         SET @result = 1;
