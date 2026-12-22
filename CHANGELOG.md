@@ -2,6 +2,15 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-22: **MySQL `envmap.fn_lake_depth_geojson(lake, detail, limit)`** — the depth contours (`lake_depth`) of one
+  water body as a GeoJSON FeatureCollection, for the map of `Resources/wfRiverViewer.aspx` (through envmap 0.6.0 and
+  docapi 1.68.0). `lake_depth.lake_id` is NULL on every row, so the contours are found inside the `Lake_Shape` outline;
+  the shoreline (0 m) is left out, one source per lake (most depth levels), longest contours first up to `limit`, and an
+  outline over 2 degrees (the Great Lakes) answers no features with `truncated`. Opeepeesway Lake: 24 contours in
+  0.15 s; Lake Nipissing (4,354 candidates): 1.6 s at limit 300. Includes the `lake_depth` table definition, the same text
+  as on CTRL. Tests: `unit_test@EnvmapLakeDepthRead.sql` (6, failing before the function); all envmap tests 58 PASS.
+  Not applied to envmap yet.
+
 - 2026-12-19: **`dbo.fn_lake_regulations_viewer_json`** — everything one view of the website's
   `Resources/wfRiverViewRegulations.aspx` (the Regulations tab) read with up to four queries (fn_river_view_regulations,
   the page's vw_lake + states header fallback, the first fn_GetAllLakeZones zone, fn_lake_regulation_view_rules) as one
