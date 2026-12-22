@@ -12,7 +12,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   One visible difference: the footer counter no longer drops when old SessionHandler rows are deleted.
   Test-first: `unit_test@SessionHandlerSeek.sql` (8 tests, 7 failed before) and
   `UNIT_TESTS/concurrency/SessionHandlerDeadlocks.ps1` (many sessions, 569k rows: 19 deadlocks before, 0 after; median
-  ban check 1005 ms before, about 1 ms after); full run 814 PASS, 0 FAIL. Not applied to production.
+  ban check 1005 ms before, about 1 ms after); full run 814 PASS, 0 FAIL. Applied to CTRL and production 2026-12-22.
 
 - 2026-12-19: **`dbo.fn_lake_regulations_viewer_json`** — everything one view of the website's
   `Resources/wfRiverViewRegulations.aspx` (the Regulations tab) read with up to four queries (fn_river_view_regulations,
