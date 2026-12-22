@@ -3195,11 +3195,18 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'spPersistIpBan' AND type =
     DROP PROCEDURE dbo.spPersistIpBan
 GO
 
+-- Called by FishTracker Global.asax.cs PersistIpBan. ip4 <> '' lets the filtered indexes be used (see dbo.IsIpBanned);
+-- baned IN (0, 1) is every row, stated so that IX_SessionHandler_Baned_Ip4 (baned, ip4) is seeked twice, not scanned.
+-- FORCESEEK: see dbo.IsIpBanned.
+-- The rows are found first and updated by id, so this locks the table row before the index row, as spRegisterPageHit
+-- does. In one statement it locked them the other way round, and a ban deadlocked with a page hit of the same IP.
 CREATE PROCEDURE [dbo].spPersistIpBan (@counterPage int, @agent nvarchar(255), @host nvarchar(255), @ip4 varchar(15), @startPage nvarchar(255), @baned bit, @id uniqueidentifier)
 AS
 SET NOCOUNT ON
 	BEGIN TRY 
-	 UPDATE SessionHandler SET counterPage = @counterPage, userAgent = @agent, host = @host, baned = 1 WHERE (@ip4 <> '' AND ip4 = @ip4)
+	 DECLARE @rows TABLE (id uniqueidentifier NOT NULL PRIMARY KEY)
+	 INSERT INTO @rows (id) SELECT id FROM dbo.SessionHandler WITH (FORCESEEK (IX_SessionHandler_Baned_Ip4 (baned, ip4))) WHERE baned IN (0, 1) AND ip4 = @ip4 AND ip4 <> ''
+	 UPDATE s SET counterPage = @counterPage, userAgent = @agent, host = @host, baned = 1 FROM dbo.SessionHandler s JOIN @rows r ON r.id = s.id
      IF @@ROWCOUNT > 0
      BEGIN
         RETURN;
@@ -3217,11 +3224,12 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'spRegisterPageHit' AND typ
     DROP PROCEDURE dbo.spRegisterPageHit
 GO
 
+-- Called by FishTracker Global.asax.cs RegisterPageHit. ip4 <> '' lets the filtered indexes be used (see dbo.IsIpBanned).
 CREATE PROCEDURE [dbo].spRegisterPageHit(@counterPage int, @agent nvarchar(255), @host nvarchar(255), @ip4 varchar(15), @startPage nvarchar(255), @baned bit, @id uniqueidentifier)
 AS
 SET NOCOUNT ON
 	BEGIN TRY 
-	 UPDATE SessionHandler SET counterPage = ISNULL(counterPage, 0) + @counterPage, userAgent = @agent, host = @host, startPage = @startPage, baned = 0 WHERE activityDate = CAST(GETUTCDATE() AS date) AND (@ip4 <> '' AND ip4 = @ip4)
+	 UPDATE SessionHandler SET counterPage = ISNULL(counterPage, 0) + @counterPage, userAgent = @agent, host = @host, startPage = @startPage, baned = 0 WHERE activityDate = CAST(GETUTCDATE() AS date) AND ip4 = @ip4 AND ip4 <> ''
      IF @@ROWCOUNT > 0
      BEGIN
         RETURN;

@@ -9,7 +9,19 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   outline over 2 degrees (the Great Lakes) answers no features with `truncated`. Opeepeesway Lake: 24 contours in
   0.15 s; Lake Nipissing (4,354 candidates): 1.6 s at limit 300. Includes the `lake_depth` table definition, the same text
   as on CTRL. Tests: `unit_test@EnvmapLakeDepthRead.sql` (6, failing before the function); all envmap tests 58 PASS.
-  Not applied to envmap yet.
+  Applied to CTRL and production 2026-12-22.
+
+- 2026-12-22: **`dbo.SessionHandler` deadlocks (docapi "SQL ip-block query failed", 534 victims in 3 days).** The insert of
+  every new visitor fired `trg_UpdateGlobalConfig`, which recounted the whole table (570k rows, parallel plan) while the
+  insert held its locks; at the same time each ban check (`dbo.IsIpBanned`) scanned the same table, because its filtered
+  index is used only if the query says `ip4 <> ''`. Each held the page the other wanted. Now the trigger adds the number
+  of inserted visitors and reads nothing; `IsIpBanned`, `spPersistIpBan`, `spRegisterPageHit` and
+  `fn_SessionHandlerTodayConsumedPages` seek; `spPersistIpBan` locks rows in the same order as `spRegisterPageHit`.
+  FORCESEEK in the first two because production has AUTO_UPDATE_STATISTICS off and statistics from May 2026.
+  One visible difference: the footer counter no longer drops when old SessionHandler rows are deleted.
+  Test-first: `unit_test@SessionHandlerSeek.sql` (8 tests, 7 failed before) and
+  `UNIT_TESTS/concurrency/SessionHandlerDeadlocks.ps1` (many sessions, 569k rows: 19 deadlocks before, 0 after; median
+  ban check 1005 ms before, about 1 ms after); full run 814 PASS, 0 FAIL. Applied to CTRL and production 2026-12-22.
 
 - 2026-12-19: **`dbo.fn_lake_regulations_viewer_json`** — everything one view of the website's
   `Resources/wfRiverViewRegulations.aspx` (the Regulations tab) read with up to four queries (fn_river_view_regulations,

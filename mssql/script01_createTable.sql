@@ -1534,42 +1534,29 @@ WHERE [ip4] IS NOT NULL AND [ip4] <> '';
 GO
 
 -- update GlobalConfig table for number of visiters
-CREATE TRIGGER trg_UpdateGlobalConfig
-ON SessionHandler
+/*
+    Adds the new visitors of this insert to global_configuration('counter'), the footer's visit counter. One visitor is
+    one address per day, and UX_SessionHandler_ActivityDate_Ip4 allows one row per address per day, so every inserted
+    row that has an address is a new visitor: there is nothing to look up.
+
+    Do NOT read SessionHandler here. Until 2026-12-22 this recounted the whole table (570k rows, parallel plan) inside
+    each new visitor's insert, while the insert held its locks; it was in every deadlock behind docapi's
+    "SQL ip-block query failed". Covered by unit_test@SessionHandlerSeek.sql.
+*/
+CREATE OR ALTER TRIGGER dbo.trg_UpdateGlobalConfig
+ON dbo.SessionHandler
 AFTER INSERT
 AS
 BEGIN
     SET NOCOUNT ON;
 
-    DECLARE @currentDay DATE = CAST(GETDATE() AS DATE);
-    
-    -- Only update if we have NEW unique IP addresses for today
-    IF EXISTS (
-        SELECT 1
-        FROM inserted i
-        WHERE i.ip4 IS NOT NULL
-        AND NOT EXISTS (
-            SELECT 1
-            FROM SessionHandler sh
-            WHERE sh.ip4 = i.ip4
-            AND CAST(sh.startSess AS DATE) = @currentDay
-            AND sh.id <> i.id  -- Exclude the just-inserted row
-        )
-    )
-    BEGIN
-        -- Update the global configuration counter
-        UPDATE global_configuration
-        SET config_value = (
-            SELECT 500000 + SUM(UniqueIPCount)
-            FROM (
-                SELECT COUNT(DISTINCT ip4) AS UniqueIPCount
-                FROM SessionHandler
-                WHERE ip4 IS NOT NULL
-                GROUP BY CAST(startSess AS DATE)
-            ) t
-        )
-        WHERE config_attribute = 'counter';
-    END
+    DECLARE @visitors int = (SELECT COUNT(*) FROM inserted WHERE ip4 IS NOT NULL AND ip4 <> '');
+
+    -- 500000 is the counter's historical base, used when the stored text is not a number
+    IF (@visitors > 0)
+        UPDATE dbo.global_configuration
+           SET config_value = CAST(ISNULL(TRY_CONVERT(bigint, config_value), 500000) + @visitors AS varchar(20))
+         WHERE config_attribute = 'counter';
 END;
 GO
 -------------------------------------------------------------------------------------------------------
