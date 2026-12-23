@@ -3313,9 +3313,11 @@ BEGIN
         WHERE catch_memo_id = @id
           AND ( @is_admin = 1
                 OR ( catch_memo_userid = @userid
-                     AND DATEDIFF(DAY, catch_memo_created, SYSUTCDATETIME()) <= 60 ) );
+                     AND DATEDIFF(DAY, catch_memo_created, SYSUTCDATETIME()) <= 60
+                     AND dbo.fn_user_is_deleted(@userid) = 0 ) );
     END
-    ELSE
+    -- a deleted account adds nothing new; @is_admin does not matter here, docapi always sends 1
+    ELSE IF dbo.fn_user_is_deleted(@userid) = 0
     BEGIN
         INSERT INTO dbo.catch_memo
             (catch_memo_id, catch_memo_lake_id, catch_memo_userid, catch_memo_fish_id,
@@ -3346,7 +3348,7 @@ GO
 -- retried save updates instead of duplicating. A spot of another account is never touched. Coordinates must be on the
 -- globe and the name not blank; @lake_id that is not a dbo.lake row is stored as NULL.
 --   @result  1 inserted, 2 updated, 0 the id belongs to another account, -1 the account already has 500 spots,
---            -2 bad name or coordinates
+--            -2 bad name or coordinates, or a deleted account
 -- Called by: docapi SpotController POST /api/v1/spot (envfish-droid saved spots).
 CREATE OR ALTER PROCEDURE dbo.sp_user_spot_save
     @id      UNIQUEIDENTIFIER,
@@ -3364,6 +3366,7 @@ BEGIN
     SET @note = NULLIF(LTRIM(RTRIM(@note)), N'');
     IF @id IS NULL OR @userid IS NULL OR @name IS NULL OR @lat IS NULL OR @lon IS NULL
        OR @lat NOT BETWEEN -90 AND 90 OR @lon NOT BETWEEN -180 AND 180
+       OR dbo.fn_user_is_deleted(@userid) = 1
     BEGIN
         SET @result = -2;
         RETURN;
@@ -3424,7 +3427,7 @@ GO
 -- sp_user_follow_set : @userid starts (@follow = 1) or stops (@follow = 0) following a water body (@kind 1) or a fish
 -- (@kind 2). Repeating either is harmless, so a retried call is safe.
 --   @result  1 now followed (new or already), 0 now not followed (removed or never was), -1 the account already
---            follows 500, -2 bad kind or the target is not a dbo.lake / dbo.fish row
+--            follows 500, -2 bad kind, a deleted account, or the target is not a dbo.lake / dbo.fish row
 -- Called by: docapi FollowController POST /api/v1/follow (envfish-droid Follow buttons).
 CREATE OR ALTER PROCEDURE dbo.sp_user_follow_set
     @userid UNIQUEIDENTIFIER,
@@ -3435,7 +3438,7 @@ CREATE OR ALTER PROCEDURE dbo.sp_user_follow_set
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF @userid IS NULL OR @target IS NULL OR @follow IS NULL OR @kind NOT IN (1, 2)
+    IF @userid IS NULL OR @target IS NULL OR @follow IS NULL OR @kind NOT IN (1, 2) OR dbo.fn_user_is_deleted(@userid) = 1
     BEGIN
         SET @result = -2;
         RETURN;
@@ -3500,7 +3503,8 @@ BEGIN
         WHERE catch_memo_id = @memo_id
           AND ( @is_admin = 1
                 OR ( catch_memo_userid = @userid
-                     AND DATEDIFF(DAY, catch_memo_created, SYSUTCDATETIME()) <= 60 ) ) )
+                     AND DATEDIFF(DAY, catch_memo_created, SYSUTCDATETIME()) <= 60
+                     AND dbo.fn_user_is_deleted(@userid) = 0 ) ) )
     BEGIN
         -- id generated here (not a table DEFAULT): catch_memo_photo_id is a UNIQUEIDENTIFIER, safe
         -- to generate independently on any peer-to-peer replication node, unlike the INT IDENTITY
@@ -3557,6 +3561,7 @@ CREATE OR ALTER PROCEDURE dbo.sp_clone_catch_memo
 AS
 BEGIN
     SET NOCOUNT ON;
+    IF dbo.fn_user_is_deleted(@userid) = 1 RETURN;   -- a deleted account saves nothing new
 
     IF dbo.fn_catch_memo_pending_clone_id(@userid) IS NOT NULL
         RETURN;
@@ -3647,7 +3652,7 @@ BEGIN
               AND catch_memo_photo_like_userid  = @userid;
             SET @liked = 0;
         END
-        ELSE
+        ELSE IF dbo.fn_user_is_deleted(@userid) = 0   -- a deleted account likes nothing new
         BEGIN
             INSERT INTO dbo.catch_memo_photo_like (catch_memo_photo_like_photoid, catch_memo_photo_like_userid)
             VALUES (@photo_id, @userid);
@@ -3678,6 +3683,7 @@ CREATE OR ALTER PROCEDURE dbo.sp_add_catch_memo_comment
 AS
 BEGIN
     SET NOCOUNT ON;
+    IF dbo.fn_user_is_deleted(@userid) = 1 RETURN;   -- a deleted account saves nothing new
 
     IF @text IS NULL OR LEN(LTRIM(RTRIM(@text))) = 0 RETURN;
     IF NOT EXISTS (SELECT 1 FROM dbo.catch_memo WHERE catch_memo_id = @memo_id) RETURN;
@@ -3869,7 +3875,7 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_content_report_add' AND
 GO
 -- sp_content_report_add : @userid reports a water-body comment (@kind 1) or a shared catch log (@kind 2) for an admin
 -- to look at. The item stays visible. A second report of the same item by the same account changes nothing.
---   @result  1 queued (now or before), -1 the account already sent 20 reports this UTC day, -2 bad kind or no account,
+--   @result  1 queued (now or before), -1 the account already sent 20 reports this UTC day, -2 bad kind or no (live) account,
 --            -3 no such item that others can see, -4 it is the account's own
 -- Called by: docapi ContentReportController POST /api/v1/report (envfish-droid Report action).
 CREATE OR ALTER PROCEDURE dbo.sp_content_report_add
@@ -3881,7 +3887,7 @@ CREATE OR ALTER PROCEDURE dbo.sp_content_report_add
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF @userid IS NULL OR @kind IS NULL OR @kind NOT IN (1, 2)
+    IF @userid IS NULL OR @kind IS NULL OR @kind NOT IN (1, 2) OR dbo.fn_user_is_deleted(@userid) = 1
     BEGIN
         SET @result = -2;
         RETURN;
@@ -3972,7 +3978,7 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_lake_comment_add' AND t
 GO
 -- sp_lake_comment_add : @userid posts @text (trimmed, 1-2000 characters) on water body @lake. @result: 1 added
 -- (@comment_id = the new v7 id), -1 the account already posted 50 comments this UTC day, -2 empty or too long text
--- or no account, -3 @lake is not a water body. Nothing is stored unless 1.
+-- or no (live) account, -3 @lake is not a water body. Nothing is stored unless 1.
 -- Called by: docapi RiverCommentController POST /api/v1/river/comments/{guid} (envfish-droid water-body "Comments").
 CREATE OR ALTER PROCEDURE dbo.sp_lake_comment_add
     @lake       UNIQUEIDENTIFIER,
@@ -3985,7 +3991,7 @@ BEGIN
     SET NOCOUNT ON;
     SET @comment_id = NULL;
     DECLARE @t NVARCHAR(MAX) = LTRIM(RTRIM(@text));
-    IF @userid IS NULL OR @t IS NULL OR LEN(@t) = 0 OR LEN(@t) > 2000
+    IF @userid IS NULL OR @t IS NULL OR LEN(@t) = 0 OR LEN(@t) > 2000 OR dbo.fn_user_is_deleted(@userid) = 1
     BEGIN
         SET @result = -2;
         RETURN;
@@ -4057,7 +4063,7 @@ GO
 -- sp_send_user_message : deliver a private message from @from to a recipient (given by @to_id, or
 -- resolved from @to_name). Returns a single row (status, banned):
 --   status = 'sent'         -- delivered
---          | 'banned'       -- @from holds an account send ban (the >50 anti-spam ban): nothing sent
+--          | 'banned'       -- @from holds an account send ban (the >50 anti-spam ban) or is deleted: nothing sent
 --          | 'blocked'      -- the recipient has blocked @from
 --          | 'no_recipient' -- @to_name/@to_id doesn't resolve to a live user
 --          | 'self'         -- can't message yourself
@@ -4074,6 +4080,7 @@ BEGIN
     DECLARE @to UNIQUEIDENTIFIER = NULL;
 
     IF EXISTS (SELECT 1 FROM dbo.user_send_ban WHERE user_send_ban_userid = @from)
+       OR dbo.fn_user_is_deleted(@from) = 1
     BEGIN
         SELECT 'banned' AS status, CAST(1 AS BIT) AS banned; RETURN;
     END
@@ -4135,6 +4142,7 @@ CREATE OR ALTER PROCEDURE dbo.sp_block_user_sender
 AS
 BEGIN
     SET NOCOUNT ON;
+    IF dbo.fn_user_is_deleted(@userid) = 1 RETURN;   -- a deleted account saves nothing new
     IF @userid = @blockedid RETURN;
     IF NOT EXISTS (SELECT 1 FROM dbo.user_message_block
                    WHERE user_message_block_userid = @userid AND user_message_block_blockedid = @blockedid)
@@ -4402,6 +4410,7 @@ CREATE OR ALTER PROCEDURE dbo.sp_add_catch_pending_fish
 AS
 BEGIN
     SET NOCOUNT ON;
+    IF dbo.fn_user_is_deleted(@userid) = 1 RETURN;   -- a deleted account saves nothing new
     IF @fish_name IS NULL OR LTRIM(RTRIM(@fish_name)) = N'' RETURN;
     SET @fish_name = LTRIM(RTRIM(@fish_name));
 
@@ -5665,6 +5674,7 @@ CREATE PROCEDURE dbo.sp_email_change_token_store @id uniqueidentifier,@email var
 BEGIN
  SET NOCOUNT ON;
  DELETE dbo.EmailChangeToken WHERE userId=@id OR expiresUtc<SYSUTCDATETIME();
+ IF dbo.fn_user_is_deleted(@id)=1 RETURN; -- the e-mail of a deleted account stays erased
  INSERT dbo.EmailChangeToken(userId,newEmail,tokenHash,expiresUtc) VALUES(@id,@email,@hash,DATEADD(minute,@minutes,SYSUTCDATETIME()));
 END
 GO
@@ -5692,6 +5702,7 @@ BEGIN
  SET NOCOUNT ON;
  IF @actor IS NULL OR @actor='00000000-0000-0000-0000-000000000000' OR (@actor<>@id AND @actor NOT IN ('bb30165a-fd1a-4b54-b921-9334242c9bf6','ba497981-7f23-40a2-8b59-641dbe36f442'))
  BEGIN RAISERROR('You are not allowed to edit this account.',16,1);RETURN;END
+ IF dbo.fn_user_is_deleted(@id)=1 BEGIN RAISERROR('This account is not active.',16,1);RETURN;END
  UPDATE dbo.Users SET firstName=@first,lastName=@last,userName=@name,cell=@cell,country=@country WHERE id=@id;
 END
 GO

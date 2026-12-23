@@ -5286,6 +5286,23 @@ RETURN
       LEFT JOIN dbo.lake l         ON l.lake_id = COALESCE(c.lake_comment_lakeid, m.catch_memo_lake_id)
 );
 GO
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_user_is_deleted' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_user_is_deleted
+GO
+-- fn_user_is_deleted : 1 when account @userid is deleted (dbo.Users.deleted = 1), else 0, also for an unknown or NULL id.
+-- A sign-in cookie or token stays valid after the account is deleted, so every procedure through which a user saves
+-- something asks this first. Called by: sp_add_catch_memo(_photo, _comment), sp_clone_catch_memo, sp_user_spot_save,
+-- sp_user_follow_set, sp_toggle_catch_memo_photo_like, sp_content_report_add, sp_lake_comment_add,
+-- sp_send_user_message, sp_block_user_sender, sp_add_catch_pending_fish, sp_email_change_token_store,
+-- sp_account_profile_save, fn_catch_memo_get.
+CREATE FUNCTION dbo.fn_user_is_deleted(@userid UNIQUEIDENTIFIER)
+RETURNS BIT
+AS
+BEGIN
+    RETURN CASE WHEN EXISTS (SELECT 1 FROM dbo.Users WHERE id = @userid AND deleted = 1) THEN 1 ELSE 0 END;
+END
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_catch_memo_get' AND xtype = 'IF')
     DROP function dbo.fn_catch_memo_get
 GO
@@ -5332,7 +5349,7 @@ RETURN
         m.catch_memo_updated,
         CAST(CASE
             WHEN @is_admin = 1 THEN 1
-            WHEN @viewer_id IS NOT NULL AND m.catch_memo_userid = @viewer_id
+            WHEN @viewer_id IS NOT NULL AND m.catch_memo_userid = @viewer_id AND dbo.fn_user_is_deleted(@viewer_id) = 0
                  AND DATEDIFF(DAY, m.catch_memo_created, SYSUTCDATETIME()) <= 60 THEN 1
             ELSE 0
         END AS BIT) AS can_edit

@@ -9,6 +9,11 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   `sp_content_report_add` (20 per account per UTC day) / `sp_content_report_decide` (admin: remove or keep), read by
   `fn_content_report_queue`. `sp_add_catch_memo` keeps a catch log private once an admin removed it. Tests:
   `unit_test@AccountDeletion.sql` (7), `unit_test@ContentReport.sql` (6).
+  Added 2026-12-22: a sign-in stays valid after the account is deleted, so an open browser could still post. New
+  `fn_user_is_deleted`, asked by every procedure a user saves through (catch logs, photos, clones, spots, follows, likes,
+  comments, reports, messages, blocks, species suggestions, e-mail change, profile) and by `can_edit` of
+  `fn_catch_memo_get`, which docapi checks before an edit. No new result codes. Test: `unit_test@DeletedAccountWrites.sql`
+  (5, failing before the fix).
 
 - 2026-12-22: **MySQL `envmap.lake_depth.lake_id` for Ontario (LIOBATH)**. New `load/lake_depth_link.py` matches the
   contours to `Lake_Shape` outlines by place (the source has no lake name or number) and writes
