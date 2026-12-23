@@ -1,6 +1,6 @@
 # envmap two-way replication (droplet <-> local mysql-local)
 
-Set up 2026-12-03. Both copies of `envmap` replicate to each other; nothing else does.
+Set up 2026-12-03. Both copies of `envmap` replicate to each other. Since 2026-12-22 `envdata` replicates too: droplet -> local first, two-way from the same day (see the section at the end).
 
 | | droplet (debian-mysql) | local (CTRL, Docker `mysql-local`) |
 |---|---|---|
@@ -132,3 +132,22 @@ server, which resumes by GTID and avoids this after any restart. The droplet cha
 purged no binlogs; both channels `Yes/Yes`, 0 s behind afterwards. The droplet's
 `performance_schema.replication_applier_filters` shows its filter as `CHANGE_REPLICATION_FILTER_FOR_CHANNEL` (set
 2026-12-03, no restart since); its option file (table above) loads it at the next start.
+
+## envdata, droplet -> local (2026-12-22)
+
+Same channel `envmap`: the local filter is `replicate-do-db=envmap:envmap` and `envmap:envdata` in
+`zz-envmap-replication.cnf` (live: `CHANGE REPLICATION FILTER REPLICATE_DO_DB = (envmap, envdata)`). The droplet
+filter stays `envmap` only, so envdata never goes back. A second channel would not work: GTIDs the first channel
+skipped count as executed.
+
+Seed: stop the channel, `mysqldump --single-transaction --set-gtid-purged=OFF` of envdata on the droplet (after the
+stop, so the dump is not older than local `@@gtid_executed`), `DROP DATABASE envdata` and load with `sql_log_bin=0`,
+add the filter, `SET GLOBAL replica_exec_mode='IDEMPOTENT'`, start, then back to `STRICT`. Row counts and gtid_executed
+matched the droplet afterwards. Dump kept in `F:\envdata_sync`. Local must never write envdata itself.
+
+**Two-way since 2026-12-22 (user request).** The droplet filter is now `replicate-do-db=envmap:envmap` and
+`envmap:envdata` in `/etc/mysql/mysql.conf.d/zz-envmap-replication.cnf` (live: `STOP REPLICA SQL_THREAD`,
+`CHANGE REPLICATION FILTER REPLICATE_DO_DB = (envmap, envdata)`, `START REPLICA SQL_THREAD`). Test: a temporary table
+created and a row inserted on each side appeared on the other (ids 2 local / 3 droplet, odd/even offsets), then dropped
+on both. The collectors still write only on the droplet; a write to the same envdata row on both sides stops the
+channel with a duplicate-key error (see Rules and limits). Run envdata DDL after `USE envdata`.

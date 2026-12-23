@@ -1431,6 +1431,54 @@ begin
 end
 GO
 --------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_fish_species_list_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_fish_species_list_json
+GO
+-- The Editor/FishList.aspx species grid (2026-12-19): dbo.fn_get_fish_list_type(@fish_type) -- NULL or 0 = every
+-- species, else species whose fish_type holds the @fish_type bits -- in name order, with has_image (the species has
+-- a picture in dbo.fish_image, the admin's "º" mark). Always an object with an array, never NULL.
+--   {"items":[{"num":1,"fish_name":"...","fish_latin":"...","fish_id":"...","has_image":true}]}
+-- Called by: docapi GET /api/v1/fish/list (JdbcFishQueryRepository.speciesList).
+--   SELECT dbo.fn_fish_species_list_json(1)
+CREATE FUNCTION dbo.fn_fish_species_list_json( @fish_type int )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    DECLARE @items nvarchar(max) =
+    (
+        SELECT t.num, t.fish_name, t.fish_latin, t.fish_id
+             , CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.fish_image i WHERE i.fish_id = t.fish_id) THEN 1 ELSE 0 END AS bit) AS has_image
+          FROM dbo.fn_get_fish_list_type(@fish_type) t
+         ORDER BY t.num
+           FOR JSON PATH, INCLUDE_NULL_VALUES
+    );
+    RETURN N'{"items":' + ISNULL(@items, N'[]') + N'}';
+END
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_fish_species_search_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_fish_species_search_json
+GO
+-- The Editor/FishList.aspx search box (2026-12-19): dbo.SearchFishList(@search) -- name, Latin name and alt_name
+-- synonyms -- best match first, with has_image. Same item keys as dbo.fn_fish_species_list_json.
+-- Called by: docapi GET /api/v1/fish/list/search (JdbcFishQueryRepository.speciesSearch).
+--   SELECT dbo.fn_fish_species_search_json('pike')
+CREATE FUNCTION dbo.fn_fish_species_search_json( @search varchar(64) )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    DECLARE @items nvarchar(max) =
+    (
+        SELECT s.num, s.fish_name, s.fish_latin, s.fish_id
+             , CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.fish_image i WHERE i.fish_id = s.fish_id) THEN 1 ELSE 0 END AS bit) AS has_image
+          FROM dbo.SearchFishList(@search) s
+         ORDER BY s.irank ASC, s.num ASC
+           FOR JSON PATH, INCLUDE_NULL_VALUES
+    );
+    RETURN N'{"items":' + ISNULL(@items, N'[]') + N'}';
+END
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------
 --------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_only_river_list' AND xtype = 'IF')
     DROP function dbo.fn_only_river_list
@@ -1500,33 +1548,44 @@ GO
 */
 CREATE FUNCTION dbo.fn_river_list( @state char(2), @country char(2), @river int, @section nchar, @monitor bit, @fish bit, @page int = 0 )
 RETURNS TABLE
-WITH SCHEMABINDING 
-RETURN 
-    WITH cte
-    AS
+WITH SCHEMABINDING
+RETURN
+    -- 2026-12-17: pick the page's ids from dbo.lake + dbo.Tributaries first, then read dbo.vw_lake for those 25 only.
+    -- It filtered the whole view (every lake, both Tributaries joins, the location functions) and numbered the rows
+    -- ORDER BY (SELECT 1), so a page could repeat or skip rows; rows are numbered by name now. Same rows, same
+    -- columns; itg = the total. A lake is in the view only with both its source (16) and mouth (32) rows, and is in
+    -- @state when either of them is. Tests: unit_test@WaterList.sql TEST 8-9, unit_test@LakeCgndm.sql TEST 3.
+    WITH ids AS
     (
-        SELECT l.lat, l.lon, l.lake_name, l.alt_Name, l.county, l.lake_id, l.state, l.country
-                , left(COALESCE(source_loc, mouth_loc), 32) AS [description] 
-                , l.zone, l.IsFish, l.isWell, l.source_name, l.mouth_name, source_lat, source_lon, mouth_lat, mouth_lon, source_loc, mouth_loc, CGNDB, CGNDM
-                , COALESCE(source_loc, mouth_loc, CGNDB, CGNDM) AS guidloc, symbol, reviewed, l.noFish
-            FROM dbo.vw_lake l
-            WHERE @state IN (source_state, mouth_state) AND @river = l.locType
-            AND (   ISNULL(isFish,0) = (CASE WHEN @fish = 1 THEN 1 ELSE 0 END)
-                 OR (@fish = 0 AND ISNULL(noFish,0) = 1) )
-            AND ISNULL(isWell,0)  = (CASE WHEN @monitor = 1 THEN 1 ELSE 0 END)
-            AND l.lake_id IN (SELECT lake_id FROM dbo.lake WHERE symbol in ('0','1','2','3','4','5','6','7','8','9')
-                        UNION SELECT lake_id FROM dbo.lake WHERE symbol=UPPER(@section)
-                        UNION SELECT lake_id FROM dbo.lake WHERE @section='$'  )
-    )SELECT num, lat, lon, lake_name, alt_Name, county, lake_id, state, country, [description], zone
-        , IsFish, isWell, source_name, mouth_name, source_lat, source_lon, mouth_lat, mouth_lon, source_loc, mouth_loc, CGNDB, CGNDM, guidloc 
-        , x.cnt AS itg, sym, noFish, reviewed
-        FROM
-        (
-            SELECT ROW_NUMBER() Over(Order by (Select 1)) AS num, lat, lon, lake_name, alt_Name, county, lake_id, state
-                 , country, [description], zone, IsFish, isWell, source_name, mouth_name, source_lat, source_lon
-                 , mouth_lat, mouth_lon, source_loc, mouth_loc, CGNDB, CGNDM, guidloc, symbol AS sym, reviewed, noFish FROM cte
-        )z, (SELECT COUNT(*) AS cnt FROM cte)x
-        ORDER BY num ASC OFFSET @page * 25 ROWS FETCH NEXT 25 ROWS ONLY
+        SELECT l.lake_id, l.lake_name
+          FROM dbo.lake l
+         WHERE l.locType = @river
+           AND (   ISNULL(l.isFish, 0) = (CASE WHEN @fish = 1 THEN 1 ELSE 0 END)
+                OR (@fish = 0 AND ISNULL(l.noFish, 0) = 1) )
+           AND ISNULL(l.isWell, 0) = (CASE WHEN @monitor = 1 THEN 1 ELSE 0 END)
+           AND (   l.symbol IN ('0','1','2','3','4','5','6','7','8','9')
+                OR l.symbol = UPPER(@section)
+                OR @section = '$' )
+           AND EXISTS ( SELECT 1 FROM dbo.Tributaries s WHERE s.main_lake_id = l.lake_id AND s.side = 16 )
+           AND EXISTS ( SELECT 1 FROM dbo.Tributaries m WHERE m.main_lake_id = l.lake_id AND m.side = 32 )
+           AND EXISTS ( SELECT 1 FROM dbo.Tributaries t WHERE t.main_lake_id = l.lake_id AND t.side IN (16, 32) AND t.state = @state )
+    ), numbered AS
+    (
+        SELECT lake_id, ROW_NUMBER() OVER (ORDER BY lake_name, lake_id) AS num, COUNT(*) OVER () AS cnt
+          FROM ids
+    ), pg AS
+    (
+        SELECT lake_id, num, cnt
+          FROM numbered
+         ORDER BY num ASC OFFSET @page * 25 ROWS FETCH NEXT 25 ROWS ONLY
+    )
+    SELECT p.num, l.lat, l.lon, l.lake_name, l.alt_Name, l.county, l.lake_id, l.state, l.country
+         , left(COALESCE(l.source_loc, l.mouth_loc), 32) AS [description], l.zone
+         , l.IsFish, l.isWell, l.source_name, l.mouth_name, l.source_lat, l.source_lon, l.mouth_lat, l.mouth_lon
+         , l.source_loc, l.mouth_loc, l.CGNDB, l.CGNDM, COALESCE(l.source_loc, l.mouth_loc, l.CGNDB, l.CGNDM) AS guidloc
+         , p.cnt AS itg, l.symbol AS sym, l.noFish, l.reviewed
+      FROM pg p
+      JOIN dbo.vw_lake l ON l.lake_id = p.lake_id
 GO
 --------------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_river_sym')
@@ -1545,16 +1604,174 @@ GO
 */
 CREATE FUNCTION dbo.fn_river_sym( @state char(2), @country char(2), @river int, @section nchar, @monitor bit, @fish bit )
 RETURNS TABLE
-WITH SCHEMABINDING 
-RETURN 
-    SELECT symbol FROM dbo.vw_lake
-        WHERE @state IN (source_state, mouth_state) AND @river = locType
-        AND ISNULL(isFish,0)  = (CASE WHEN @fish    = 1 THEN 1 ELSE 0 END)
-        AND ISNULL(isWell,0)  = (CASE WHEN @monitor = 1 THEN 1 ELSE 0 END)
-        AND lake_id IN (SELECT lake_id FROm dbo.lake WHERE symbol in ('0','1','2','3','4','5','6','7','8','9')
-                    UNION SELECT lake_id FROm dbo.lake WHERE symbol=UPPER(@section)
-                    UNION SELECT lake_id FROm dbo.lake WHERE @section='$'  )
+WITH SCHEMABINDING
+RETURN
+    -- 2026-12-17: dbo.lake + dbo.Tributaries instead of the whole dbo.vw_lake (same rows: a lake is in the view with
+    -- both its source and mouth rows, in @state when either is). Test: unit_test@WaterList.sql TEST 1, TEST 9.
+    SELECT l.symbol
+      FROM dbo.lake l
+     WHERE l.locType = @river
+       AND ISNULL(l.isFish, 0) = (CASE WHEN @fish    = 1 THEN 1 ELSE 0 END)
+       AND ISNULL(l.isWell, 0) = (CASE WHEN @monitor = 1 THEN 1 ELSE 0 END)
+       AND (   l.symbol IN ('0','1','2','3','4','5','6','7','8','9')
+            OR l.symbol = UPPER(@section)
+            OR @section = '$' )
+       AND EXISTS ( SELECT 1 FROM dbo.Tributaries s WHERE s.main_lake_id = l.lake_id AND s.side = 16 )
+       AND EXISTS ( SELECT 1 FROM dbo.Tributaries m WHERE m.main_lake_id = l.lake_id AND m.side = 32 )
+       AND EXISTS ( SELECT 1 FROM dbo.Tributaries t WHERE t.main_lake_id = l.lake_id AND t.side IN (16, 32) AND t.state = @state )
 
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------------
+-- Water list for Editor/WindshieldListCA.aspx, served by docapi (2026-12-17): the page no longer reads SQL Server;
+-- it calls GET /api/v1/river/list* through cproxy, and docapi (WaterListController -> JdbcWaterListQueryRepository,
+-- behind CachingWaterListQueryRepository) calls these functions only on a cache miss. Each wraps the object the
+-- page used to query, so the rows are the same: no second copy of the list logic. Tests: unit_test@WaterList.sql.
+--------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_water_list_letters_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_water_list_letters_json
+GO
+-- The A-Z bar: distinct first letters (dbo.lake.symbol) of the unfished, unmonitored water bodies of one type in a
+-- state, as dbo.fn_river_sym(@state, @country, @locType, '$', 0, 0) returns them. Sorted. Always an array.
+--   {"letters":["A","B",...]}
+-- Called by: docapi GET /api/v1/river/list/letters (JdbcWaterListQueryRepository.letters).
+--   SELECT dbo.fn_water_list_letters_json('CA', 'ON', 1)
+CREATE FUNCTION dbo.fn_water_list_letters_json( @country char(2), @state char(2), @locType int )
+RETURNS nvarchar(max)
+WITH INLINE = OFF  -- inlined into the caller it took 25 s on production; on its own < 1 s
+AS
+BEGIN
+    DECLARE @letters nvarchar(max) =
+    (
+        SELECT STRING_AGG(CAST(N'"' + STRING_ESCAPE(s.symbol, 'json') + N'"' AS nvarchar(max)), N',') WITHIN GROUP (ORDER BY s.symbol)
+          FROM ( SELECT DISTINCT symbol FROM dbo.fn_river_sym(@state, @country, @locType, N'$', 0, 0) WHERE symbol IS NOT NULL ) s
+    );
+    RETURN N'{"letters":[' + ISNULL(@letters, N'') + N']}';
+END
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_water_list_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_water_list_json
+GO
+-- One grid page: the rows of dbo.fn_river_list(@state, @country, @locType, @letter, 0, 0, @page) -- unfished,
+-- unmonitored water bodies of one type in a state whose name starts with @letter ('$' = every letter; digits are
+-- always included), 25 rows per page -- with the columns the page shows. Always an array, [] past the last row.
+--   {"items":[{"num":1,"lake_name":"...","alt_name":null,"source_name":null,"mouth_name":"...","lake_id":"...",
+--              "isFish":false,"isWell":false,"source_lat":45.5,"source_lon":-75.2,"mouth_lat":...,"mouth_lon":...,
+--              "country":"CA","state":"ON","CGNDB":"...","CGNDM":null,"source_loc":"...","mouth_loc":"..."}]}
+-- Called by: docapi GET /api/v1/river/list (JdbcWaterListQueryRepository.page).
+--   SELECT dbo.fn_water_list_json('CA', 'ON', 1, N'A', 1)
+CREATE FUNCTION dbo.fn_water_list_json( @country char(2), @state char(2), @locType int, @letter nchar(1), @page int )
+RETURNS nvarchar(max)
+WITH INLINE = OFF  -- inlined into the caller it took 25 s on production; on its own < 1 s
+AS
+BEGIN
+    DECLARE @items nvarchar(max) =
+    (
+        SELECT num, lake_name, alt_Name AS alt_name, source_name, mouth_name, lake_id, IsFish AS isFish, isWell
+             , source_lat, source_lon, mouth_lat, mouth_lon, country, state, CGNDB, CGNDM, source_loc, mouth_loc
+          FROM dbo.fn_river_list(@state, @country, @locType, @letter, 0, 0, @page)
+         ORDER BY num
+           FOR JSON PATH, INCLUDE_NULL_VALUES
+    );
+    RETURN N'{"items":' + ISNULL(@items, N'[]') + N'}';
+END
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_water_list_search_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_water_list_search_json
+GO
+-- The search box: dbo.SearchLakeList(@search) (name, alt name, French name, GUID, CGNDB/CGNDM/state id), best rank
+-- first, numbered by name/country/state/position as the page did. Same item keys as dbo.fn_water_list_json.
+-- Called by: docapi GET /api/v1/river/list/search (JdbcWaterListQueryRepository.search).
+--   SELECT dbo.fn_water_list_search_json(N'Tim Lake')
+CREATE FUNCTION dbo.fn_water_list_search_json( @search nvarchar(128) )
+RETURNS nvarchar(max)
+WITH INLINE = OFF  -- inlined into the caller it took 25 s on production; on its own < 1 s
+AS
+BEGIN
+    DECLARE @items nvarchar(max) =
+    (
+        SELECT num, lake_name, alt_name, source_name, mouth_name, lake_id, isFish, isWell
+             , source_lat, source_lon, mouth_lat, mouth_lon, country, state, CGNDB, CGNDM, source_loc, mouth_loc
+          FROM ( SELECT ROW_NUMBER() OVER (ORDER BY lake_name, source_country, source_state, source_lat, source_lon) AS num
+                      , irank, lake_name, alt_name, source_name, mouth_name, lake_id, isFish, isWell
+                      , source_lat, source_lon, mouth_lat, mouth_lon, country, state, CGNDB, CGNDM, source_loc, mouth_loc
+                   FROM dbo.SearchLakeList(@search) ) r
+         ORDER BY irank ASC, num ASC
+           FOR JSON PATH, INCLUDE_NULL_VALUES
+    );
+    RETURN N'{"items":' + ISNULL(@items, N'[]') + N'}';
+END
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_water_list_near_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_water_list_near_json
+GO
+-- The "near" box: every water body whose source (else mouth) point lies within @radius_km of (@lat, @lon), nearest
+-- first, with dist_km (haversine, earth radius 6371 km). Was an inline query on dbo.vw_lake in the page itself.
+-- Same item keys as dbo.fn_water_list_json plus dist_km.
+-- Speed (2026-12-17): the haversine over the whole of vw_lake took ~92 s on production (556K lakes), past cproxy's
+-- 10 s. Candidates now come first from dbo.Tributaries through IDX_Tributaries_XY: a source (side 16) or mouth
+-- (side 32) point inside the bounding box of the circle (degrees widened a little: 111 km per degree is under the
+-- true value). Every point within the radius is inside that box, so the result is the same set.
+-- Called by: docapi GET /api/v1/river/list/near (JdbcWaterListQueryRepository.near).
+--   SELECT dbo.fn_water_list_near_json(52.6451, -90.3665, 20)
+CREATE FUNCTION dbo.fn_water_list_near_json( @lat float, @lon float, @radius_km float )
+RETURNS nvarchar(max)
+WITH INLINE = OFF  -- inlined into the caller it took 25 s on production; on its own < 1 s
+AS
+BEGIN
+    DECLARE @dlat float = @radius_km / 111.0 + 0.01;
+    DECLARE @coslat float = COS(RADIANS(@lat));
+    DECLARE @dlon float = CASE WHEN @coslat < 0.01 THEN 360.0 ELSE @radius_km / (111.0 * @coslat) + 0.01 END;
+    DECLARE @ids TABLE ( lake_id uniqueidentifier NOT NULL PRIMARY KEY );
+
+    INSERT INTO @ids ( lake_id )
+        SELECT DISTINCT t.main_lake_id
+          FROM dbo.Tributaries t
+         WHERE t.side IN (16, 32)
+           AND t.lat BETWEEN @lat - @dlat AND @lat + @dlat
+           AND t.lon BETWEEN @lon - @dlon AND @lon + @dlon
+           AND t.main_lake_id IS NOT NULL;
+
+    DECLARE @items nvarchar(max) =
+    (
+        SELECT ROW_NUMBER() OVER (ORDER BY dist_km ASC) AS num
+             , lake_name, alt_name, source_name, mouth_name, lake_id, isFish, isWell
+             , source_lat, source_lon, mouth_lat, mouth_lon, country, state, CGNDB, CGNDM, source_loc, mouth_loc, dist_km
+          FROM ( SELECT v.lake_name, v.alt_name, v.source_name, v.mouth_name, v.lake_id, v.isFish, v.isWell
+                      , v.source_Lat AS source_lat, v.source_Lon AS source_lon, v.mouth_Lat AS mouth_lat, v.mouth_Lon AS mouth_lon
+                      , v.country, v.state, v.CGNDB, v.CGNDM, v.source_loc, v.mouth_loc
+                      , 6371.0 * 2.0 * ASIN(SQRT(
+                            POWER(SIN(RADIANS((COALESCE(v.source_Lat, v.mouth_Lat) - @lat) / 2.0)), 2) +
+                            COS(RADIANS(@lat)) * COS(RADIANS(COALESCE(v.source_Lat, v.mouth_Lat))) *
+                            POWER(SIN(RADIANS((COALESCE(v.source_Lon, v.mouth_Lon) - @lon) / 2.0)), 2)
+                        )) AS dist_km
+                   FROM dbo.vw_lake v
+                   JOIN @ids c ON c.lake_id = v.lake_id
+                  WHERE COALESCE(v.source_Lat, v.mouth_Lat) IS NOT NULL
+                    AND COALESCE(v.source_Lon, v.mouth_Lon) IS NOT NULL ) z
+         WHERE dist_km <= @radius_km
+         ORDER BY dist_km ASC
+           FOR JSON PATH, INCLUDE_NULL_VALUES
+    );
+    RETURN N'{"items":' + ISNULL(@items, N'[]') + N'}';
+END
+GO
+--------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_last_edited_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_lake_last_edited_json
+GO
+-- The water body edited last (dbo.lake.stamp, set by TR_UPD_Lakes): {"lake_id":"..."}; NULL when there is none.
+-- Called by: docapi GET /api/v1/river/list/latest (JdbcWaterListQueryRepository.lastEdited) for the admin
+-- "last lake" link on Editor/WindshieldListCA.aspx.
+--   SELECT dbo.fn_lake_last_edited_json()
+CREATE FUNCTION dbo.fn_lake_last_edited_json()
+RETURNS nvarchar(max)
+AS
+BEGIN
+    RETURN ( SELECT TOP 1 lake_id FROM dbo.lake ORDER BY stamp DESC FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES );
+END
 GO
 --------------------------------------------------------------------------------------------------------------------------------------------------
 --------------------------------------------------------------------------------------------------------------------------------------------------
@@ -4428,10 +4645,11 @@ CREATE FUNCTION dbo.fn_SessionHandlerTodayConsumedPages (@ip4 VARCHAR(45), @host
 
         SELECT @result = ISNULL(SUM(ISNULL(counterPage, 0)), 0)
         FROM dbo.SessionHandler
-        WHERE CAST(startSess AS date) = CAST(GETUTCDATE() AS date)
+        WHERE activityDate = CAST(GETUTCDATE() AS date)
           AND host = @host
-          AND ISNULL(baned, 0) = 0
-          AND (@ip4 <> '''' AND ip4 = @ip4);
+          AND baned = 0
+          AND ip4 = @ip4
+          AND ip4 <> '';   -- required: without it the filtered indexes on ip4 cannot be used (see IsIpBanned)
 
         RETURN ISNULL(@result, 0);
     END
@@ -4459,6 +4677,15 @@ GO
     defaults to 30 days when the row is missing or unparsable, and 0 means "today's bans only".
     activityDate is PERSISTED and covered by IX_SessionHandler_Baned_Ip4, so the predicate stays a
     single index seek. Dates are UTC to match DF_SessionHandler_startSess and spRegisterPageHit.
+
+    "ip4 <> ''" is NOT redundant. That index is filtered on it, and SQL Server uses a filtered index only
+    when the query itself states the filter; the RETURN above does not count. Without it (until 2026-12-22)
+    each check scanned all 570k rows and deadlocked with the inserts of new visitors.
+
+    FORCESEEK names the seek because production's statistics on this table cannot be relied on: on
+    2026-12-22 they were from May (9,859 rows), the optimizer expected 167,011 rows for one IP and still
+    chose the scan. If the index is renamed or its key changes, change it here and in dbo.spPersistIpBan.
+    Also called by docapi JdbcIpBlockRepository (GET /api/v1/ip-block).
 */
 CREATE FUNCTION dbo.IsIpBanned( @ip4 VARCHAR(45) )
 RETURNS BIT
@@ -4477,9 +4704,10 @@ BEGIN
         SET @windowDays = 0;
 
     IF EXISTS (
-        SELECT 1 FROM dbo.SessionHandler
+        SELECT 1 FROM dbo.SessionHandler WITH (FORCESEEK (IX_SessionHandler_Baned_Ip4 (baned, ip4)))
          WHERE baned = 1
            AND ip4 = @ip4
+           AND ip4 <> ''
            AND activityDate >= DATEADD(day, -@windowDays, CAST(GETUTCDATE() AS date))
     )
         SET @result = 1;
@@ -5267,11 +5495,12 @@ GO
 -- fn_default_latest_catch_json : a cut-down sibling of fn_catch_memo_json -- same single-JSON-object
 -- shape, but for the "Latest Catch" card on Default.aspx (replaces the old "Recently Edited" /
 -- "Latest Waters" cards there) instead of the admin "Download JSON" export: just the fields the
--- compact homepage card needs (note, display date, water body, one photo). The photo's bytes are
--- embedded directly as base64 (catch_memo_photo_pic -- FOR JSON base64-encodes varbinary
--- automatically, same as fn_catch_memo_json), so the card is fully self-contained: Default.aspx
--- renders it as a data: URI and never has to make a second database round trip through
--- ~/Editor/HandlerImage.ashx (which itself re-queries the DB per photo) just to show this one image.
+-- compact homepage card needs (note, display date, water body, one photo). The photo is referenced by
+-- catch_memo_photo_id, which Default.aspx shows through ~/Editor/HandlerImage.ashx?catchphoto=<id>
+-- (cacheable by the browser). catch_memo_photo_pic (base64 via FOR JSON) is filled ONLY when the chosen
+-- photo has no id, as a fallback the page renders as a data: URI; otherwise it is present as null.
+-- 2026-12-17: the bytes used to be embedded always -- ~313K chars (~626 KB NVARCHAR) per home page
+-- view that the page then threw away, 0.5-3 s on the wire to WinHost. See unit_test@DefaultLatestCatch.sql.
 -- Applies the same public/complete visibility rule as the guest branch of fn_catch_memo_list -- a
 -- private memo, or an incomplete draft (no catch date AND no visible photo), is never returned --
 -- plus a non-empty-note requirement on top. catch_memo_photo_id/_pic are the memo's single "best"
@@ -5293,7 +5522,7 @@ BEGIN
             m.catch_memo_text,
             COALESCE(CAST(m.catch_memo_catch_date AS DATE), CAST(m.catch_memo_created AS DATE)) AS catch_memo_display_date,
             best.catch_memo_photo_id,
-            best.catch_memo_photo_pic
+            CASE WHEN best.catch_memo_photo_id IS NULL THEN best.catch_memo_photo_pic END AS catch_memo_photo_pic
         FROM dbo.catch_memo m
         LEFT JOIN dbo.Lake l ON l.Lake_id = m.catch_memo_lake_id
         OUTER APPLY (
@@ -5879,6 +6108,325 @@ BEGIN
             ), N'[]')) AS regulations
         FROM dbo.lake l
         WHERE l.lake_id = @lake_id
+        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+    );
+END
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_viewer_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_lake_viewer_json
+GO
+-- fn_lake_viewer_json : everything one view of Resources/wfRiverViewer.aspx (the public General tab) reads, as one
+-- document (2026-12-19), so the page takes it from docapi and runs no SQL Server query itself. Each member is one of
+-- the page's old reads, under the SQL column names it used:
+--   info            fn_lake_view_info's XML document, as text (the page parses it as before)
+--   lake            the dbo.vw_lake row: source_*/mouth_* (id, name, country, state, district, region, municipality,
+--                   county, city, elevation, zone, lat, lon, location, description) and descript
+--   has_regulations the Regulations tab has rules (dbo.fn_lake_regulation_view_rules, as ResDbLayer.HasRegulations)
+--   through_river   {lake_id, lake_name} of dbo.fn_lake_through_river (a lake's single through-watercourse), or null
+--   through_lakes   [{lake_id, lake_name}] of dbo.fn_river_through_lakes, by name
+--   catches         [{catch_memo_id, catch_memo_fish_id, catch_memo_lat, catch_memo_lon, catch_memo_title,
+--                   catch_memo_species}] of dbo.fn_catch_memo_list(@lake, @viewer, @admin) with a position (the
+--                   function hides positions from guests and other anglers' private memos)
+--   stations        [{sid, mli, lat, lon, locName}] of dbo.fn_lake_water_stations
+--   images          [{lake_image_id, lake_image_source, lake_image_author, lake_image_link}] in stamp order (the newer photo first on the same stamp, as the page showed them), no bytes
+--                   (dbo.fn_lake_image_pic serves one)
+--   own_regulations the water body's own rules (Lake_id = @lake), newest reg_year first; the decimal sizes as text
+--                   ("35.0") and the dates as yyyy-mm-dd, as the page printed them
+--   tributaries     dbo.fn_ViewTributary(@lake, @istrial, n) by lake_name, with num (the page splits by num % 2)
+--   close_by        dbo.fn_GetCloseLake(@lake, @istrial, n) by lake_name, with num
+--   fish            dbo.fn_EditLakeFish(@lake) in sid order with the hover card of each species: the best
+--                   dbo.SearchFishList match for its name (preview_fish_id) and that species' dbo.fn_edit_fish_general
+--                   name, Latin name, description and picture (preview_*)
+-- n is 256 for an admin, 13 otherwise (the page's rowcount). NULL when the water body is not in dbo.vw_lake.
+-- Called by: docapi GET /api/v1/river/viewer/{guid} (JdbcRiverQueryRepository.viewer).
+--     SELECT dbo.fn_lake_viewer_json('0c61747e-849c-20c3-5ba4-2c626455a57a', 1, NULL, 0);
+CREATE FUNCTION dbo.fn_lake_viewer_json( @lake uniqueidentifier, @istrial int, @viewer uniqueidentifier, @admin bit )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM dbo.vw_lake WHERE lake_id = @lake)
+        RETURN NULL;
+
+    DECLARE @rowcount int = CASE WHEN @admin = 1 THEN 256 ELSE 13 END;
+    DECLARE @trial int = CASE WHEN @istrial = 0 THEN 0 ELSE 1 END;
+    DECLARE @thru uniqueidentifier = dbo.fn_lake_through_river(@lake);
+
+    RETURN
+    (
+        SELECT
+            (SELECT TOP 1 doc FROM dbo.fn_lake_view_info(@lake)) AS info,
+            JSON_QUERY((
+                SELECT TOP 1
+                    v.source_id, v.source_name, v.source_country, v.source_state, v.source_district, v.source_region,
+                    v.source_municipality, v.source_county, v.source_city, v.source_Elevation AS source_elevation,
+                    v.source_zone, v.source_Lat AS source_lat, v.source_Lon AS source_lon, v.source_location,
+                    v.source_description,
+                    v.mouth_id, v.mouth_name, v.mouth_country, v.mouth_state, v.mouth_district, v.mouth_region,
+                    v.mouth_municipality, v.mouth_county, v.mouth_city, v.mouth_Elevation AS mouth_elevation,
+                    v.mouth_zone, v.mouth_Lat AS mouth_lat, v.mouth_Lon AS mouth_lon, v.mouth_location,
+                    v.mouth_description,
+                    v.descript
+                FROM dbo.vw_lake v
+                WHERE v.lake_id = @lake
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS lake,
+            CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.fn_lake_regulation_view_rules(@lake)) THEN 1 ELSE 0 END AS bit) AS has_regulations,
+            JSON_QUERY((
+                SELECT TOP 1 v.lake_id, v.lake_name
+                FROM dbo.vw_lake v
+                WHERE v.lake_id = @thru
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS through_river,
+            JSON_QUERY(ISNULL((
+                SELECT t.lake_id, t.lake_name
+                FROM dbo.fn_river_through_lakes(@lake) t
+                ORDER BY t.lake_name
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS through_lakes,
+            JSON_QUERY(ISNULL((
+                SELECT m.catch_memo_id, m.catch_memo_fish_id, m.catch_memo_lat, m.catch_memo_lon, m.catch_memo_title,
+                       m.catch_memo_species
+                FROM dbo.fn_catch_memo_list(@lake, @viewer, @admin) m
+                WHERE m.catch_memo_lat IS NOT NULL AND m.catch_memo_lon IS NOT NULL
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS catches,
+            JSON_QUERY(ISNULL((
+                SELECT s.sid, s.mli, s.lat, s.lon, s.locName
+                FROM dbo.fn_lake_water_stations(@lake) s
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS stations,
+            JSON_QUERY(ISNULL((
+                SELECT i.lake_image_id, i.lake_image_source, i.lake_image_author, i.lake_image_link
+                FROM dbo.lake_image i
+                WHERE i.lake_image_ownerid = @lake
+                ORDER BY i.lake_image_stamp, i.lake_image_id DESC
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS images,
+            JSON_QUERY(ISNULL((
+                SELECT r.fish_id, f.fish_name, r.country, r.state, r.reg_year, r.regulations_part, r.resident_type,
+                       r.regulations_text, r.regulations_sport, r.regulations_consr, r.possession_sport, r.possession_consr,
+                       CONVERT(varchar(12), r.min_length_cm) AS min_length_cm,
+                       CONVERT(varchar(12), r.slot_min_cm)   AS slot_min_cm,
+                       CONVERT(varchar(12), r.slot_max_cm)   AS slot_max_cm,
+                       r.slot_over_limit, r.method_flags, r.regulations_code,
+                       CONVERT(char(10), r.regulations_date_start, 23) AS regulations_date_start, r.regulations_start,
+                       CONVERT(char(10), r.regulations_date_end, 23)   AS regulations_date_end,   r.regulations_end
+                FROM dbo.regulations r
+                LEFT JOIN dbo.fish f ON f.fish_id = r.fish_id
+                WHERE r.Lake_id = @lake
+                ORDER BY r.reg_year DESC, f.fish_name, r.id
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS own_regulations,
+            JSON_QUERY(ISNULL((
+                SELECT t.num, t.Lake_id AS lake_id, t.lake_name, t.locType, t.way, t.closest, t.lat, t.lon
+                FROM dbo.fn_ViewTributary(@lake, @trial, @rowcount) t
+                ORDER BY t.lake_name, t.num
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS tributaries,
+            JSON_QUERY(ISNULL((
+                SELECT c.num, c.lake_id, c.lake_name, c.locType, c.closest, c.lat, c.lon
+                FROM dbo.fn_GetCloseLake(@lake, @trial, @rowcount) c
+                ORDER BY c.lake_name, c.num
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS close_by,
+            JSON_QUERY(ISNULL((
+                SELECT e.fish_name, e.fish_id, e.link, e.status,
+                       p.fish_id               AS preview_fish_id,
+                       g.fish_name             AS preview_fish_name,
+                       g.fish_latin            AS preview_fish_latin,
+                       g.fish_description      AS preview_fish_description,
+                       g.fish_image_id         AS preview_fish_image_id,
+                       g.fish_image_gender     AS preview_fish_image_gender,
+                       g.fish_image_juvenile   AS preview_fish_image_juvenile
+                FROM dbo.fn_EditLakeFish(@lake) e
+                OUTER APPLY (SELECT TOP 1 CAST(s.fish_id AS varchar(36)) AS fish_id
+                               FROM dbo.SearchFishList(LTRIM(RTRIM(e.fish_name))) s
+                              ORDER BY s.irank ASC) p
+                OUTER APPLY dbo.fn_edit_fish_general(p.fish_id) g
+                ORDER BY e.sid
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS fish
+        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+    );
+END
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_image_pic' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_lake_image_pic
+GO
+-- fn_lake_image_pic : one lake photo's bytes by its lake_image_id (2026-12-19), the picture behind each entry of
+-- dbo.fn_lake_viewer_json's images; NULL for an unknown id. Photos are public, as Editor/HandlerImage.ashx?lakeimg=
+-- always served them.
+-- Called by: docapi GET /api/v1/river/photo/{imageId} (JdbcRiverQueryRepository.lakePhoto).
+--     SELECT dbo.fn_lake_image_pic(1);
+CREATE FUNCTION dbo.fn_lake_image_pic( @image_id int )
+RETURNS varbinary(max)
+AS
+BEGIN
+    RETURN (SELECT TOP 1 lake_image_pic FROM dbo.lake_image WHERE lake_image_id = @image_id);
+END
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_fish_viewer_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_fish_viewer_json
+GO
+-- fn_fish_viewer_json : everything one view of Resources/wfFishViewer.aspx (the public species page) reads, as one
+-- document (2026-12-19), so the page takes it from docapi and runs no SQL Server query itself. Each member is one of
+-- the page's old reads, under the SQL column names it used:
+--   general       the dbo.fn_edit_fish_general row: name, Latin name, description, uses, distribution area and the
+--                 default picture (fish_image_id with its gender/juvenile state)
+--   images        [{fish_image_id, fish_image_gender, fish_image_juvenile}] of dbo.fn_fish_image_gallery, newest id
+--                 first, no bytes (dbo.fn_fish_image_handler serves one)
+--   has_document  the species has a PDF (dbo.fn_fish_document), no bytes
+--   habitat       the dbo.fn_read_fish_edit_list row: water_type, habitat, feedsOver, fish_Type, fish_ability and the
+--                 temperature / pH / depth / hardness ranges
+--   zoo           the first dbo.vw_read_fish_zoo row: sizes, longevity, colours and the morphology texts
+--   spawn         the first dbo.vw_read_fish_spawn row (a seasonal rule): months, habitat, spawnsOver, temperature and
+--                 depth
+--   spawn_detail  the dbo.fn_fish_spawn row: spawning ages, egg counts, description and location
+--   food          the dbo.vw_editor_fish_food row: food habitat, insects, animals, crustaceans and the note
+-- A member is null when its source has no row. NULL when the fish is not in dbo.fish.
+-- Called by: docapi GET /api/v1/fish/viewer/{guid} (JdbcFishQueryRepository.viewer).
+--     SELECT dbo.fn_fish_viewer_json('5f151b6f-afcf-45a7-926f-b9b96435e8e6');
+CREATE FUNCTION dbo.fn_fish_viewer_json( @fish uniqueidentifier )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM dbo.vw_editor_fish_food WHERE fish_id = @fish)
+        RETURN NULL;
+
+    DECLARE @fish_text varchar(36) = CAST(@fish AS varchar(36));
+
+    RETURN
+    (
+        SELECT
+            JSON_QUERY((
+                SELECT TOP 1 g.fish_name, g.fish_latin, g.fish_description, g.fish_uses, g.fish_distribution_area,
+                       g.fish_image_id, g.fish_image_gender, g.fish_image_juvenile
+                FROM dbo.fn_edit_fish_general(@fish_text) g
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS general,
+            JSON_QUERY(ISNULL((
+                SELECT i.fish_image_id, i.fish_image_gender, i.fish_image_juvenile
+                FROM dbo.fn_fish_image_gallery(@fish) i
+                ORDER BY i.fish_image_id DESC
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS images,
+            CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.fn_fish_document(@fish)) THEN 1 ELSE 0 END AS bit) AS has_document,
+            JSON_QUERY((
+                SELECT TOP 1 h.water_type, h.habitat, h.feedsOver, h.fish_Type, h.fish_ability,
+                       h.tmL, h.tmH, h.phL, h.phH, h.depthMin, h.depthMax, h.HardnessL, h.HardnessH
+                FROM dbo.fn_read_fish_edit_list() h
+                WHERE h.fish_id = @fish
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS habitat,
+            JSON_QUERY((
+                SELECT TOP 1 z.fish_max_length, z.fish_max_weight, z.fish_avg_length, z.fish_avg_weight, z.Longevity,
+                       z.natural_color, z.body, z.fin, z.shape, z.Counts, z.external_morphology, z.internal_morphology
+                FROM dbo.vw_read_fish_zoo z
+                WHERE z.fish_id = @fish
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS zoo,
+            JSON_QUERY((
+                SELECT TOP 1 s.periodStart, s.periodEnd, s.habitat, s.spawnsOver, s.tmL, s.tmH,
+                       s.fish_spawnDepth_min, s.fish_spawnDepth_max
+                FROM dbo.vw_read_fish_spawn s
+                WHERE s.fish_id = @fish
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS spawn,
+            JSON_QUERY((
+                SELECT TOP 1 d.fish_spawn_age_male, d.fish_spawn_age_female, d.fish_spawn_eggs_min, d.fish_spawn_eggs_max,
+                       d.fish_spawn_description, d.fish_spawn_location
+                FROM dbo.fn_fish_spawn(@fish) d
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS spawn_detail,
+            JSON_QUERY((
+                SELECT TOP 1 f.food_habitat, f.terrestrial_insects, f.terrestrial_animals, f.crustaceans, f.node_food_habitat
+                FROM dbo.vw_editor_fish_food f
+                WHERE f.fish_id = @fish
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS food
+        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+    );
+END
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_fishing_viewer_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_lake_fishing_viewer_json
+GO
+-- fn_lake_fishing_viewer_json : everything one view of Resources/wfRiverViewFishing.aspx (the public Fishing tab and
+-- its Catch Log) reads for one viewer, as one document (2026-12-19), so the page takes it from docapi and runs no SQL
+-- Server query itself. Each member is one of the page's old reads, under the SQL column names it used:
+--   river            the dbo.fn_river_view_fishing row (stateCountry, description, lake_name, location, stateName,
+--                    stateRules, stateParkRules, stateResidentFee, stateNonResidentFee, regulations, zone), or null
+--   has_regulations  the Regulations tab has rules (dbo.fn_lake_regulation_view_rules, as ResDbLayer.HasRegulations)
+--   pending_clone_id dbo.fn_catch_memo_pending_clone_id(@viewer); null for a guest
+--   memos            dbo.fn_catch_memo_list(@lake, @viewer, @admin), newest catch first (the created date when there is
+--                    no catch date), each with
+--                      photos   dbo.fn_catch_memo_photo_gallery(memo, @viewer) by ord, then upload time; no bytes
+--                               (dbo.fn_catch_memo_photo_handler serves one)
+--                      comments dbo.fn_catch_memo_comment_list(memo), oldest first
+--                      preview_fish_name/_latin/_description/_image_id/_image_gender/_image_juvenile: the species'
+--                               dbo.fn_edit_fish_general row (its hover card), null for a free-text species
+-- The visibility rules stay in those functions: a guest gets no positions, no private memos and one photo per memo.
+-- Not the admin "Save JSON" export dbo.fn_lake_fishing_view_json (every memo, photos as base64, no viewer).
+-- NULL when the water body is not in dbo.lake.
+-- Called by: docapi GET /api/v1/river/fishing/{guid} (JdbcRiverQueryRepository.fishing).
+--     SELECT dbo.fn_lake_fishing_viewer_json('0c61747e-849c-20c3-5ba4-2c626455a57a', NULL, 0);
+CREATE FUNCTION dbo.fn_lake_fishing_viewer_json( @lake uniqueidentifier, @viewer uniqueidentifier, @admin bit )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM dbo.lake WHERE lake_id = @lake)
+        RETURN NULL;
+
+    RETURN
+    (
+        SELECT
+            JSON_QUERY((
+                SELECT TOP 1 r.stateCountry, r.[description], r.lake_name, r.location, r.stateName, r.stateRules,
+                       r.stateParkRules, r.stateResidentFee, r.stateNonResidentFee, r.regulations, r.zone
+                FROM dbo.fn_river_view_fishing(@lake) r
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            )) AS river,
+            CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.fn_lake_regulation_view_rules(@lake)) THEN 1 ELSE 0 END AS bit) AS has_regulations,
+            CASE WHEN @viewer IS NULL THEN NULL ELSE dbo.fn_catch_memo_pending_clone_id(@viewer) END AS pending_clone_id,
+            JSON_QUERY(ISNULL((
+                SELECT m.catch_memo_id, m.catch_memo_userid, m.catch_memo_fish_id, m.catch_memo_user_name,
+                       m.catch_memo_angler, m.catch_memo_title, m.catch_memo_species, m.catch_memo_fish_latin,
+                       m.catch_memo_text, m.catch_memo_method, m.catch_memo_tackle, m.catch_memo_lure,
+                       m.catch_memo_catch_date, m.catch_memo_lat, m.catch_memo_lon,
+                       m.catch_memo_weight, m.catch_memo_weight_unit, m.catch_memo_length, m.catch_memo_length_unit,
+                       m.catch_memo_released, m.catch_memo_private, m.can_edit, m.catch_memo_is_pb,
+                       m.catch_memo_weather_temp, m.catch_memo_weather_pressure, m.catch_memo_weather_text,
+                       m.catch_memo_water_temp, m.catch_memo_fish_status,
+                       g.fish_name           AS preview_fish_name,
+                       g.fish_latin          AS preview_fish_latin,
+                       g.fish_description    AS preview_fish_description,
+                       g.fish_image_id       AS preview_fish_image_id,
+                       g.fish_image_gender   AS preview_fish_image_gender,
+                       g.fish_image_juvenile AS preview_fish_image_juvenile,
+                       JSON_QUERY(ISNULL((
+                           SELECT p.catch_memo_photo_id, p.catch_memo_photo_description, p.catch_memo_photo_author,
+                                  p.like_count, p.viewer_liked
+                           FROM dbo.fn_catch_memo_photo_gallery(m.catch_memo_id, @viewer) p
+                           ORDER BY p.catch_memo_photo_ord, p.catch_memo_photo_stamp
+                           FOR JSON PATH, INCLUDE_NULL_VALUES
+                       ), N'[]')) AS photos,
+                       JSON_QUERY(ISNULL((
+                           SELECT c.catch_memo_comment_id, c.catch_memo_comment_userid, c.catch_memo_comment_user_name,
+                                  c.catch_memo_comment_text, c.catch_memo_comment_created, c.catch_memo_comment_deleted
+                           FROM dbo.fn_catch_memo_comment_list(m.catch_memo_id) c
+                           ORDER BY c.catch_memo_comment_created, c.catch_memo_comment_id
+                           FOR JSON PATH, INCLUDE_NULL_VALUES
+                       ), N'[]')) AS comments
+                FROM dbo.fn_catch_memo_list(@lake, @viewer, @admin) m
+                OUTER APPLY dbo.fn_edit_fish_general(CAST(m.catch_memo_fish_id AS varchar(36))) g
+                ORDER BY COALESCE(m.catch_memo_catch_date, m.catch_memo_created) DESC, m.catch_memo_created DESC,
+                         m.catch_memo_id
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS memos
         FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
     );
 END
@@ -7092,7 +7640,9 @@ GO
 --   zone rules of its zones: the source/mouth zones (fn_GetAllLakeZones), the zones stored on Tributaries rows of
 --   this water body, and @extra_zone (the zone a rule was just saved for, in this water body's province) --
 --   a zone rule matches only when the zone number AND the province/state match,
---   province/state-wide rules of its source province/state; none when it has no province/state.
+--   province/state-wide rules of its source province/state; none when it has no province/state,
+--   country-wide rules (Lake_id, zone_id and state all NULL) of its country (source country, else mouth country).
+-- reg_level: 1 water body, 2 zone, 3 province/state, 4 country (the pages group rules by it).
 -- Historical years are included; the editor greys superseded ones. fish_name is NULL for a rule with no species.
 -- Callers: sp_lake_regulation_editor_load (FishFind.Web NativeLakeRegulationEditorRepository),
 --   FishFind.Web Features/Water/LakeRegulationEditor.cs, fishfind-frontend Editor/LakeRegulation.aspx.cs LoadRegList.
@@ -7102,9 +7652,11 @@ GO
 CREATE FUNCTION dbo.fn_lake_regulation_editor_rules(@lake uniqueidentifier, @extra_zone int)
 RETURNS TABLE
 AS RETURN
-    WITH st (state) AS
+    WITH st (state, country) AS
     (
-        SELECT TOP 1 CAST(NULLIF(source_state,'') AS char(2)) FROM dbo.vw_lake WHERE lake_id=@lake
+        SELECT TOP 1 CAST(NULLIF(source_state,'') AS char(2)),
+               CAST(COALESCE(NULLIF(source_country,''), NULLIF(mouth_country,'')) AS char(2))
+        FROM dbo.vw_lake WHERE lake_id=@lake
     ),
     zones (zone_id, state) AS
     (
@@ -7119,19 +7671,24 @@ AS RETURN
          , r.day_flags, r.regulations_sport, r.regulations_consr, r.possession_sport, r.possession_consr
          , r.min_length_cm, r.slot_min_cm, r.slot_max_cm, r.slot_over_limit, r.method_flags, r.regulations_code
          , r.regulations_link, r.regulations_text
+         , CAST(CASE WHEN r.Lake_id IS NOT NULL THEN 1 WHEN r.zone_id IS NOT NULL THEN 2
+                     WHEN r.state IS NOT NULL THEN 3 ELSE 4 END AS tinyint) AS reg_level
     FROM dbo.regulations r
     LEFT JOIN dbo.fish f ON f.fish_id=r.fish_id
     WHERE r.Lake_id=@lake
        OR (r.Lake_id IS NULL AND r.zone_id IS NOT NULL
            AND EXISTS (SELECT 1 FROM zones z WHERE z.zone_id=r.zone_id AND z.state=r.state))
        OR (r.Lake_id IS NULL AND r.zone_id IS NULL AND r.state=(SELECT state FROM st))
+       OR (r.Lake_id IS NULL AND r.zone_id IS NULL AND r.state IS NULL AND r.country=(SELECT country FROM st))
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
 -- fn_lake_regulation_view_rules : the rules the public regulation pages show for a water body --
 --   its own rules,
 --   zone rules of its source/mouth zones (fn_GetAllLakeZones; zone number AND province/state must match),
 --   province/state-wide rules of its source province/state (none when it has none),
---   where zone and province rules about a species show only if that species is on this water body (lake_fish).
+--   country-wide rules (Lake_id, zone_id and state all NULL) of its country (source country, else mouth country),
+--   where zone, province and country rules about a species show only if that species is on this water body (lake_fish).
+-- reg_level: 1 water body, 2 zone, 3 province/state, 4 country (the pages group rules by it).
 -- All years are returned; the pages keep the newest year per rule.
 -- Callers: fishfind-frontend Resources/wfRiverViewRegulations.aspx.cs LoadRegulations,
 --   Resources/ResDbLayer.cs HasRegulations, FishFind.Web Features/Water/WaterRepository.cs.
@@ -7141,15 +7698,19 @@ GO
 CREATE FUNCTION dbo.fn_lake_regulation_view_rules(@lake uniqueidentifier)
 RETURNS TABLE
 AS RETURN
-    WITH st (state) AS
+    WITH st (state, country) AS
     (
-        SELECT TOP 1 CAST(NULLIF(source_state,'') AS char(2)) FROM dbo.vw_lake WHERE lake_id=@lake
+        SELECT TOP 1 CAST(NULLIF(source_state,'') AS char(2)),
+               CAST(COALESCE(NULLIF(source_country,''), NULLIF(mouth_country,'')) AS char(2))
+        FROM dbo.vw_lake WHERE lake_id=@lake
     )
     SELECT r.id, r.country, r.state, r.zone_id, r.Lake_id, r.fish_id, f.fish_name, r.reg_year, r.regulations_part
          , r.resident_type, r.regulations_date_start, r.regulations_start, r.regulations_date_end, r.regulations_end
          , r.day_flags, r.regulations_sport, r.regulations_consr, r.possession_sport, r.possession_consr
          , r.min_length_cm, r.slot_min_cm, r.slot_max_cm, r.slot_over_limit, r.method_flags, r.regulations_code
          , r.regulations_link, r.regulations_text
+         , CAST(CASE WHEN r.Lake_id IS NOT NULL THEN 1 WHEN r.zone_id IS NOT NULL THEN 2
+                     WHEN r.state IS NOT NULL THEN 3 ELSE 4 END AS tinyint) AS reg_level
     FROM dbo.regulations r
     LEFT JOIN dbo.fish f ON f.fish_id=r.fish_id
     WHERE r.Lake_id=@lake
@@ -7157,7 +7718,70 @@ AS RETURN
            AND (r.fish_id IS NULL OR EXISTS (SELECT 1 FROM dbo.lake_fish lf WHERE lf.lake_id=@lake AND lf.fish_id=r.fish_id))
            AND (   (r.zone_id IS NOT NULL
                     AND EXISTS (SELECT 1 FROM dbo.fn_GetAllLakeZones(@lake) z WHERE z.zone_id=r.zone_id AND z.state=r.state))
-                OR (r.zone_id IS NULL AND r.state=(SELECT state FROM st))))
+                OR (r.zone_id IS NULL AND r.state=(SELECT state FROM st))
+                OR (r.zone_id IS NULL AND r.state IS NULL AND r.country=(SELECT country FROM st))))
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_regulations_viewer_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_lake_regulations_viewer_json
+GO
+-- fn_lake_regulations_viewer_json : everything one view of Resources/wfRiverViewRegulations.aspx (the public Regulations
+-- tab) reads, as one document (2026-12-19), so the page takes it from docapi and runs no SQL Server query itself. The
+-- same for every viewer. Each member is one of the page's old reads, under the SQL column names it used:
+--   river      the dbo.fn_river_view_regulations row (description, stateCountry, lake_name, zone, location, stateName,
+--              stateRules, stateParkRules, stateResidentFee, stateNonResidentFee, regulations, IsException), or null
+--              when the water body has no source (side 16) row with a known province/state
+--   header     only when river is null: the page's fallback header, dbo.vw_lake + dbo.states (lake_name, st,
+--              lake_country, stateName, country, rules, resident_fee, non_resident_fee, park_rules); no 'ON' fallback
+--   first_zone only when river is null: the first dbo.fn_GetAllLakeZones zone (the zone badge)
+--   rules      dbo.fn_lake_regulation_view_rules, newest year first, then species (the page keeps the newest year
+--              per rule and groups them by reg_level)
+-- NULL when the water body is not in dbo.lake.
+-- Called by: docapi GET /api/v1/river/regulations/{guid} (JdbcRiverQueryRepository.regulations).
+--     SELECT dbo.fn_lake_regulations_viewer_json('0c61747e-849c-20c3-5ba4-2c626455a57a');
+CREATE FUNCTION dbo.fn_lake_regulations_viewer_json( @lake uniqueidentifier )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM dbo.lake WHERE lake_id = @lake)
+        RETURN NULL;
+
+    DECLARE @river nvarchar(max) =
+    (
+        SELECT TOP 1 r.[description], r.stateCountry, r.lake_name, r.zone, r.location, r.stateName, r.stateRules,
+               r.stateParkRules, r.stateResidentFee, r.stateNonResidentFee, r.regulations, r.IsException
+        FROM dbo.fn_river_view_regulations(@lake) r
+        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+    );
+
+    RETURN
+    (
+        SELECT
+            JSON_QUERY(@river) AS river,
+            JSON_QUERY(CASE WHEN @river IS NULL THEN (
+                SELECT TOP 1 l.lake_name, NULLIF(l.source_state, '') AS st, NULLIF(l.source_country, '') AS lake_country,
+                       s.name AS stateName, s.country, s.rules, s.resident_fee, s.non_resident_fee, s.park_rules
+                FROM dbo.vw_lake l
+                LEFT JOIN dbo.states s ON s.state = NULLIF(l.source_state, '')
+                                      AND s.country = ISNULL(NULLIF(l.source_country, ''), s.country)
+                WHERE l.lake_id = @lake
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+            ) END) AS header,
+            CASE WHEN @river IS NULL
+                 THEN (SELECT TOP 1 z.zone_id FROM dbo.fn_GetAllLakeZones(@lake) z ORDER BY z.zone_id) END AS first_zone,
+            JSON_QUERY(ISNULL((
+                SELECT r.id, r.country, r.state, r.zone_id, r.Lake_id, r.fish_id, r.fish_name, r.reg_year,
+                       r.regulations_part, r.resident_type, r.regulations_date_start, r.regulations_start,
+                       r.regulations_date_end, r.regulations_end, r.regulations_sport, r.regulations_consr,
+                       r.possession_sport, r.possession_consr, r.min_length_cm, r.regulations_code, r.method_flags,
+                       r.regulations_text, r.regulations_link, r.reg_level
+                FROM dbo.fn_lake_regulation_view_rules(@lake) r
+                ORDER BY r.reg_year DESC, r.fish_name, r.id
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS rules
+        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+    );
+END
 GO
 
 SET QUOTED_IDENTIFIER ON

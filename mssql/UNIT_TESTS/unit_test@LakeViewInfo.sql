@@ -60,9 +60,9 @@ BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
 DECLARE @Lake uniqueidentifier = NEWID(), @St uniqueidentifier = NEWID(), @St2 uniqueidentifier = NEWID();
 INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@Lake, 2, N'UT View Info River 3');
 -- sid is an IDENTITY in the live table: let it be assigned and find the rows by MLI
-INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, locDesc, locType, locName, county, lakeId, lakeName, supported)
-VALUES (@St,  'UT_LVI_1', 44.1, -79.1, 'CA', N'unit-test station', 2, N'UT LVI 1', N'UT County', @Lake, N'UT View Info River 3', 1),
-       (@St2, 'UT_LVI_2', 44.2, -79.2, 'CA', N'unit-test station', 2, N'UT LVI 2', N'UT County', @Lake, N'UT View Info River 3', 1);
+INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, locDesc, locType, locName, county, lakeId, lakeName, supported, sid)
+VALUES (@St,  'UT_LVI_1', 44.1, -79.1, 'CA', N'unit-test station', 2, N'UT LVI 1', N'UT County', @Lake, N'UT View Info River 3', 1, 998201),
+       (@St2, 'UT_LVI_2', 44.2, -79.2, 'CA', N'unit-test station', 2, N'UT LVI 2', N'UT County', @Lake, N'UT View Info River 3', 1, 998202);
 DECLARE @Sid1 int = (SELECT sid FROM dbo.WaterStation WHERE MLI = 'UT_LVI_1'), @Sid2 int = (SELECT sid FROM dbo.WaterStation WHERE MLI = 'UT_LVI_2');
 -- no dbo.WaterData rows at all: the date must come from env_service's states, the newer of the two
 INSERT INTO env.StationState (sid, mli, ts, discharge) VALUES (@Sid1, 'UT_LVI_1', '2026-11-20T08:00:00', 1.0),

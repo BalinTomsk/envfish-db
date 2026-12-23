@@ -1,5 +1,5 @@
 -- MySQL envmap unit tests: the lake_map write procedures (script02_Proc.sql) used by the envmap service,
--- sp_merge_lakes (tests 8-9) and the lake_doc procedures / functions (tests 10-13).
+-- sp_merge_lakes (tests 8-9, 14) and the lake_doc procedures / functions (tests 10-13).
 -- One PROCEDURE per test, own handler, own transaction, ROLLBACK.
 SET NAMES utf8mb4;
 
@@ -217,9 +217,9 @@ BEGIN
     SELECT IF(v_to_shapes = 2 AND v_from_left = 0 AND ABS(v_len - (v_a + v_b)) < 1 AND v_stamp_kept = 1 AND v_bar = 2
               AND v_maps = 2 AND v_docs = 2
               AND r = JSON_OBJECT('shapesUnited', 1, 'shapesMoved', 1, 'dams', 1, 'waterfalls', 1, 'mapsMoved', 1, 'mapsDropped', 1,
-                                 'docsMoved', 1, 'docsDropped', 1)
+                                 'docsMoved', 1, 'docsDropped', 1, 'depths', 0)
               AND r2 = JSON_OBJECT('shapesUnited', 0, 'shapesMoved', 0, 'dams', 0, 'waterfalls', 0, 'mapsMoved', 0, 'mapsDropped', 0,
-                                  'docsMoved', 0, 'docsDropped', 0),
+                                  'docsMoved', 0, 'docsDropped', 0, 'depths', 0),
               'TEST 8 PASS: merge moves shapes/barriers/maps/docs; rerun no-op',
               CONCAT('TEST 8 FAIL: ', COALESCE(CAST(r AS CHAR), 'NULL'), ' to_shapes=', v_to_shapes, ' left=', v_from_left,
                      ' len=', ROUND(v_len), ' a+b=', ROUND(v_a + v_b), ' stamp=', v_stamp_kept, ' bar=', v_bar,
@@ -327,6 +327,33 @@ BEGIN
     ROLLBACK;
 END //
 
+-- ----------------------------------------------------------------
+-- TEST 14: sp_merge_lakes moves the merged water body's depth contours; other water bodies' and unlinked rows stay
+-- ----------------------------------------------------------------
+DROP PROCEDURE IF EXISTS test_14 //
+CREATE PROCEDURE test_14()
+BEGIN
+    DECLARE r JSON; DECLARE r2 JSON; DECLARE v_to INT; DECLARE v_from INT; DECLARE v_other INT; DECLARE v_null INT;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 14 FAIL: unexpected SQL error' AS message; END;
+    START TRANSACTION;
+    INSERT INTO lake_depth (lake_id, depth_country, depth_kind, depth_m, depth_source, depth_source_id, depth_shape)
+    VALUES ('8e012b12-849c-20c3-8532-2f7a21cfcc58', 'CA', 'line', 2, 'ZTTEST', 'm1', ST_GeomFromText('LINESTRING(10 10, 10 11)', 4326)),
+           ('8e012b12-849c-20c3-8532-2f7a21cfcc58', 'CA', 'line', 4, 'ZTTEST', 'm2', ST_GeomFromText('LINESTRING(10 10, 10 11)', 4326)),
+           ('9e012b12-849c-20c3-8532-2f7a21cfcc58', 'CA', 'line', 2, 'ZTTEST', 'm3', ST_GeomFromText('LINESTRING(10 10, 10 11)', 4326)),
+           ('7e012b12-849c-20c3-8532-2f7a21cfcc58', 'CA', 'line', 2, 'ZTTEST', 'm4', ST_GeomFromText('LINESTRING(10 10, 10 11)', 4326)),
+           (NULL,                                   'CA', 'line', 2, 'ZTTEST', 'm5', ST_GeomFromText('LINESTRING(10 10, 10 11)', 4326));
+    CALL sp_merge_lakes('8E012B12-849C-20C3-8532-2F7A21CFCC58', '9e012b12-849c-20c3-8532-2f7a21cfcc58', r);
+    CALL sp_merge_lakes('8e012b12-849c-20c3-8532-2f7a21cfcc58', '9e012b12-849c-20c3-8532-2f7a21cfcc58', r2);
+    SELECT SUM(lake_id <=> '9e012b12-849c-20c3-8532-2f7a21cfcc58'), SUM(lake_id <=> '8e012b12-849c-20c3-8532-2f7a21cfcc58'),
+           SUM(lake_id <=> '7e012b12-849c-20c3-8532-2f7a21cfcc58'), SUM(lake_id IS NULL)
+      INTO v_to, v_from, v_other, v_null FROM lake_depth WHERE depth_source = 'ZTTEST';
+    SELECT IF(v_to = 3 AND v_from = 0 AND v_other = 1 AND v_null = 1
+              AND r->'$.depths' = 2 AND r2->'$.depths' = 0,
+              'TEST 14 PASS: merge moves depth contours; rerun no-op',
+              CONCAT('TEST 14 FAIL: to=', v_to, ' left=', v_from, ' ', COALESCE(CAST(r AS CHAR), 'NULL'))) AS message;
+    ROLLBACK;
+END //
+
 DELIMITER ;
 
 CALL test_01();
@@ -342,6 +369,7 @@ CALL test_10();
 CALL test_11();
 CALL test_12();
 CALL test_13();
+CALL test_14();
 
 DROP PROCEDURE IF EXISTS test_01;
 DROP PROCEDURE IF EXISTS test_02;
@@ -356,3 +384,4 @@ DROP PROCEDURE IF EXISTS test_10;
 DROP PROCEDURE IF EXISTS test_11;
 DROP PROCEDURE IF EXISTS test_12;
 DROP PROCEDURE IF EXISTS test_13;
+DROP PROCEDURE IF EXISTS test_14;

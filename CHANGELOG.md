@@ -2,15 +2,125 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
-## 2026-12-16 — account deletion requests and content reports (envfish-droid P4-04)
+- 2026-12-16: **Account deletion requests and content reports (envfish-droid P4-04). Not applied to production.**
+  New `dbo.account_deletion` with `sp_account_deletion_request` (disables the account at once and queues it) and
+  `sp_account_deletion_complete` (admin only, within 30 days: private data erased, shared catches and live comments kept,
+  the `Users` row kept as "Deleted user"), read by `fn_account_deletion_list`. New `dbo.content_report` with
+  `sp_content_report_add` (20 per account per UTC day) / `sp_content_report_decide` (admin: remove or keep), read by
+  `fn_content_report_queue`. `sp_add_catch_memo` keeps a catch log private once an admin removed it. Tests:
+  `unit_test@AccountDeletion.sql` (7), `unit_test@ContentReport.sql` (6).
 
-New `dbo.account_deletion` with `sp_account_deletion_request` (disables the account at once and queues it) and
-`sp_account_deletion_complete` (admin only, within 30 days: private data erased, shared catches and live comments kept,
-the `Users` row kept as "Deleted user"), read by `fn_account_deletion_list`. New `dbo.content_report` with
-`sp_content_report_add` (20 per account per UTC day) / `sp_content_report_decide` (admin: remove or keep), read by
-`fn_content_report_queue`. `sp_add_catch_memo` keeps a catch log private once an admin removed it. Tests:
-`unit_test@AccountDeletion.sql` (7), `unit_test@ContentReport.sql` (6).
+- 2026-12-22: **MySQL `envmap.lake_depth.lake_id` for Ontario (LIOBATH)**. New `load/lake_depth_link.py` matches the
+  contours to `Lake_Shape` outlines by place (the source has no lake name or number) and writes
+  `ENVMAP_WRITE_lake_depth_link_liobath.sql`: 212,206 of 251,043 contours, 3,038 water bodies. 38,837 stay NULL: no
+  outline, or more than one water body shows the contour (Georgian Bay and other bays inside Lake Huron / Ontario), because
+  `fn_lake_depth_geojson` hides a contour linked to another id. **`sp_merge_lakes` now moves the links** (`depths` in its
+  result); without it a merge would hide the merged water body's contours. Test: `unit_test@EnvmapWrite.sql` 14 (failing
+  before the fix). On a copy, all 7,673 outlines near a contour answer the same as before, except Lake of the Isles (141 -> 300
+  contours). Order: `sp_merge_lakes`, then the link script. Applied to CTRL and production 2026-12-22.
 
+- 2026-12-22: **MySQL `envmap.fn_lake_depth_geojson(lake, detail, limit)`** — the depth contours (`lake_depth`) of one
+  water body as a GeoJSON FeatureCollection, for the map of `Resources/wfRiverViewer.aspx` (through envmap 0.6.0 and
+  docapi 1.68.0). `lake_depth.lake_id` is NULL on every row, so the contours are found inside the `Lake_Shape` outline;
+  the shoreline (0 m) is left out, one source per lake (most depth levels), longest contours first up to `limit`, and an
+  outline over 2 degrees (the Great Lakes) answers no features with `truncated`. Opeepeesway Lake: 24 contours in
+  0.15 s; Lake Nipissing (4,354 candidates): 1.6 s at limit 300. Includes the `lake_depth` table definition, the same text
+  as on CTRL. Tests: `unit_test@EnvmapLakeDepthRead.sql` (6, failing before the function); all envmap tests 58 PASS.
+  Applied to CTRL and production 2026-12-22.
+
+- 2026-12-22: **`dbo.SessionHandler` deadlocks (docapi "SQL ip-block query failed", 534 victims in 3 days).** The insert of
+  every new visitor fired `trg_UpdateGlobalConfig`, which recounted the whole table (570k rows, parallel plan) while the
+  insert held its locks; at the same time each ban check (`dbo.IsIpBanned`) scanned the same table, because its filtered
+  index is used only if the query says `ip4 <> ''`. Each held the page the other wanted. Now the trigger adds the number
+  of inserted visitors and reads nothing; `IsIpBanned`, `spPersistIpBan`, `spRegisterPageHit` and
+  `fn_SessionHandlerTodayConsumedPages` seek; `spPersistIpBan` locks rows in the same order as `spRegisterPageHit`.
+  FORCESEEK in the first two because production has AUTO_UPDATE_STATISTICS off and statistics from May 2026.
+  One visible difference: the footer counter no longer drops when old SessionHandler rows are deleted.
+  Test-first: `unit_test@SessionHandlerSeek.sql` (8 tests, 7 failed before) and
+  `UNIT_TESTS/concurrency/SessionHandlerDeadlocks.ps1` (many sessions, 569k rows: 19 deadlocks before, 0 after; median
+  ban check 1005 ms before, about 1 ms after); full run 814 PASS, 0 FAIL. Applied to CTRL and production 2026-12-22.
+
+- 2026-12-19: **`dbo.fn_lake_regulations_viewer_json`** — everything one view of the website's
+  `Resources/wfRiverViewRegulations.aspx` (the Regulations tab) read with up to four queries (fn_river_view_regulations,
+  the page's vw_lake + states header fallback, the first fn_GetAllLakeZones zone, fn_lake_regulation_view_rules) as one
+  JSON document, the same for every viewer, for docapi 1.67.0 `GET /api/v1/river/regulations/{guid}`, so the page runs
+  no SQL itself. `header` / `first_zone` are only filled when the fn_river_view_regulations row is missing, as the page
+  did. Existing objects only underneath; no schema change. Test-first: `unit_test@LakeRegulationsViewerJson.sql`
+  (4 tests) failed with the function missing, then passed; full run 806 PASS, 0 FAIL.
+
+- 2026-12-19: **`dbo.fn_lake_fishing_viewer_json`** — everything one view of the website's
+  `Resources/wfRiverViewFishing.aspx` (the Fishing tab and its Catch Log) read with 3 queries plus 3 per memo
+  (fn_river_view_fishing, the Regulations-tab check, fn_catch_memo_pending_clone_id, fn_catch_memo_list, and per memo
+  fn_catch_memo_photo_gallery without bytes, fn_catch_memo_comment_list and the species' fn_edit_fish_general hover
+  card) as one JSON document for one viewer, for docapi 1.66.0 `GET /api/v1/river/fishing/{guid}`, so the page runs
+  no SQL itself. The visibility rules stay in the existing functions (guests: no positions, no private memos, one
+  photo per memo). Photos keep coming from `dbo.fn_catch_memo_photo_handler` (docapi `/river/catch-photo`). Existing
+  objects only underneath; no schema change. Test-first: `unit_test@LakeFishingViewerJson.sql` (5 tests) failed with
+  the function missing, then passed; full run 802 PASS, 0 FAIL.
+
+- 2026-12-19: **`dbo.fn_fish_viewer_json`** — everything one view of the website's `Resources/wfFishViewer.aspx`
+  read with eight queries (fn_edit_fish_general, the fn_fish_image_gallery ids without bytes, the fn_fish_document
+  check, the fn_read_fish_edit_list habitat row, vw_read_fish_zoo, vw_read_fish_spawn, fn_fish_spawn,
+  vw_editor_fish_food) as one JSON document, for docapi 1.65.0 `GET /api/v1/fish/viewer/{guid}`, so the page runs no
+  SQL itself. Photos keep coming from `dbo.fn_fish_image_handler` (docapi `/fish/photo`). Existing objects only
+  underneath; no schema change. Test-first: `unit_test@FishViewerJson.sql` (5 tests); full run 797 PASS, 0 FAIL.
+
+- 2026-12-19: **`dbo.fn_lake_viewer_json` and `dbo.fn_lake_image_pic`** — everything one view of the website's
+  `Resources/wfRiverViewer.aspx` read with ~30 queries (fn_lake_view_info's XML, the vw_lake source/mouth row, the
+  Regulations-tab check, through river / lakes, catch positions the viewer may see, stations, photos without bytes,
+  the water body's own rules, tributaries, close-by waters, fish chips with each species' hover card) as one JSON
+  document, and one lake photo's bytes, for docapi 1.64.0 `GET /api/v1/river/viewer/{guid}` and
+  `/river/photo/{imageId}`, so the page runs no SQL itself. Existing objects only underneath; no schema change.
+  Photos on the same stamp come newest id first, as the page showed them (TEST 3 covers it, written failing first).
+  Test-first: `unit_test@LakeViewerJson.sql` (7 tests) failed with the functions missing, then passed; full run
+  792 PASS, 0 FAIL.
+
+- 2026-12-19: **`dbo.fn_fish_species_list_json` and `dbo.fn_fish_species_search_json`** — the website's
+  `Editor/FishList.aspx` grid (`fn_get_fish_list_type` + a `fish_image` EXISTS) and its search box (`SearchFishList`)
+  as `{"items":[{num, fish_name, fish_latin, fish_id, has_image}]}`, for docapi 1.63.0 `GET /api/v1/fish/list` and
+  `/fish/list/search`, so the page runs no SQL itself. Test-first: `unit_test@FishSpeciesListJson.sql` (6 tests)
+  failed with the functions missing, then passed; full run 785 PASS, 0 FAIL.
+
+- 2026-12-17: **Unit tests: 0 failures (769 PASS); `fn_river_list` / `fn_river_sym` fast.** `fn_river_list` and `fn_river_sym` pick the ids from `lake` + `Tributaries` first and read `vw_lake` for
+  the page only (a grid page: 25-30 s -> under 0.5 s on production through docapi); `fn_river_list` numbers rows by
+  name, so its pages no longer repeat or skip rows (was `ORDER BY (SELECT 1)`; also fixes the `RscRiverList` pager).
+  The water-list JSON wrappers are `WITH INLINE = OFF` (inlined they took 25 s), `fn_water_list_near_json` pre-filters
+  through `IDX_Tributaries_XY` (92 s -> 0.3 s). New tests: `unit_test@WaterList.sql` TEST 7-9 (TEST 8 failed first).
+  The 15 old failures were test fixtures, not code: they borrowed `TOP 1` rows (lake, lake_fish, fish_location,
+  station) that a fresh database does not have, or left out `sid` (no IDENTITY in the schema script; production has
+  one). Each now builds its own rows: CatchMemo 43-45, UserFollow 1-3, UserSpot 1, EnvForecast 2, EnvProbability 2,
+  EnvHandOver 1, MapLocation 1-7, LakeViewInfo 3; the three env files got `SET QUOTED_IDENTIFIER ON`.
+  `unit_test@FishReasoningJson.sql` was deleted: it tested `dbo.fn_fish_reasoning_json`, removed when
+  `env.fn_fish_reasoning_json` replaced it (covered by FlowFactor, MoonGate, PressureFactor). The schema script was not
+  weakened to make a test pass: the tests give every NOT NULL value. Production differs from the script (production
+  allows NULL in `WaterStation.lat/lon/country/locDesc/locName`, has IDENTITY on `WaterStation.sid`); the script stays
+  the reference. All applied to local, CTRL and production.
+- 2026-12-17: **Water list of `Editor/WindshieldListCA.aspx` as JSON functions, for docapi 1.58.0.** New in
+  `script02_Funct.sql`: `fn_water_list_letters_json(@country, @state, @locType)` (wraps `fn_river_sym`),
+  `fn_water_list_json(@country, @state, @locType, @letter, @page)` (wraps `fn_river_list`),
+  `fn_water_list_search_json(@search)` (wraps `SearchLakeList`), `fn_water_list_near_json(@lat, @lon, @radius_km)` (was
+  the page's own query on `vw_lake`) and `fn_lake_last_edited_json()` (was `SELECT TOP 1 … FROM lake ORDER BY stamp`
+  in the page). Called by docapi `WaterListController` (`/api/v1/river/list*`, cached in memory; no expiry since docapi 1.58.1), so the page reads
+  no SQL Server. Lists are always arrays (`[]`, never NULL). Tests: new `unit_test@WaterList.sql` (6; all failed
+  first, pass now). Applied 2026-12-17 to local, CTRL and production.
+- 2026-12-17: **`fn_default_latest_catch_json`: photo bytes only when the photo has no id.** The home page "Latest
+  Catch" card (FishTracker `Default.aspx.cs` `_Default.LoadLatestCatch`) shows its photo through
+  `Editor/HandlerImage.ashx?catchphoto=<id>`, yet the function always embedded `catch_memo_photo_pic` as base64:
+  ~313K chars (~626 KB NVARCHAR) per home page view, of which the page used ~1K -- 0.5-3 s on the wire to WinHost.
+  Now `catch_memo_photo_pic` is filled only when the chosen photo has no `catch_memo_photo_id` (still present, as
+  null, otherwise); every other field and the selection rules are unchanged. Tests: new
+  `unit_test@DefaultLatestCatch.sql` (3; TEST 1-2 failed first, all pass now); CatchMemo TEST 40 now expects the id
+  without bytes. Full run: no new failures (the existing EnvForecast / CatchMemo 43-44 failures are unchanged).
+  Applied 2026-12-17 to local envionx, CTRL envionx and production (WinHost s31 `DB_111487_fish`) with the same
+  definition; production result 312,907 -> 1,077 chars, ~300-650 ms -> ~80 ms per call, card fields identical.
+- 2026-12-16: **Regulations: country level + `reg_level`.** `fn_lake_regulation_editor_rules` and
+  `fn_lake_regulation_view_rules` also return country-wide rules (Lake_id, zone_id and state NULL) of the water body's
+  country (source country, else mouth country); the view function keeps the species filter for them, as for zone and
+  province rules. Both return `reg_level` (1 water body, 2 zone, 3 province/state, 4 country), which the editor and the
+  public Regulations tab group by, every level shown with "no rules" when empty. Tests `unit_test@RegulationLevels.sql`
+  (5; all failed before the change). Applied to CTRL envionx 2026-12-16; not on production. CTRL holds no country-wide
+  rules yet, and none for Alberta. Unrelated failures in the same run (CatchMemo 44, Env*, MapLocation, UserFollow,
+  UserSpot, FishReasoningJson) are already on main.
 - 2026-12-15: **envmap `park`: the rest of PAD-US 4.1 (Easement, Designation, Proclamation, Marine).**
   `park_load.py padus --class easement|designation|proclamation|marine|rest` reads USGS's public combined PAD-US 4.1
   feature service on ArcGIS Online (`Protection_Mechanism_Category_PADUS`, all five classes in one layer, FeatClass

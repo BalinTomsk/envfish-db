@@ -1791,7 +1791,9 @@ GO
 
 -- ============================================================================
 -- TEST 40: fn_default_latest_catch_json picks the memo's most-liked non-hidden photo
---          (a hidden photo is never eligible even if it would otherwise rank first)
+--          (a hidden photo is never eligible even if it would otherwise rank first).
+--          Since 2026-12-17 a photo with an id is referenced by id only -- its bytes are not
+--          embedded (see unit_test@DefaultLatestCatch.sql).
 -- ============================================================================
 BEGIN TRAN CM_Test40
     declare @test_name sysname = N'CM_Test40 [fn_default_latest_catch_json] : picks the most-liked non-hidden photo'
@@ -1842,10 +1844,10 @@ SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
 
 -- 3. result verification
 
-IF @PhotoOut IS NULL OR @PhotoOut <> @P2 OR @PhotoPicDecoded IS NULL OR @PhotoPicDecoded <> 0x02
-   RAISERROR ('TEST 40 FAIL [%dms]: expected the most-liked non-hidden photo p2 with its bytes embedded, got id=%s', 16, -1, @ElapsedMs, @PhotoOutStr)
+IF @PhotoOut IS NULL OR @PhotoOut <> @P2 OR @PhotoPicDecoded IS NOT NULL
+   RAISERROR ('TEST 40 FAIL [%dms]: expected the most-liked non-hidden photo p2 by id with no bytes embedded, got id=%s', 16, -1, @ElapsedMs, @PhotoOutStr)
 ELSE
-    print 'TEST 40 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: most-liked non-hidden photo id + bytes embedded; hidden-but-liked photo skipped'
+    print 'TEST 40 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: most-liked non-hidden photo id returned (bytes not embedded); hidden-but-liked photo skipped'
 
 ROLLBACK TRAN CM_Test40
 GO
@@ -1943,7 +1945,8 @@ SET @tStart = SYSUTCDATETIME();
 
 -- 1. prepare data for unit test
 
-DECLARE @Lake43 uniqueidentifier = (SELECT TOP 1 lake_id FROM dbo.lake);
+DECLARE @Lake43 uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake43, 2, N'CM Test43 Lake');
 DECLARE @Fish43 uniqueidentifier = (SELECT TOP 1 fish_id FROM dbo.fish);
 DECLARE @Memo43 uniqueidentifier = NEWID();
 DECLARE @User43 uniqueidentifier = NEWID();
@@ -1988,7 +1991,8 @@ SET @tStart = SYSUTCDATETIME();
 
 -- 1. prepare data for unit test
 
-DECLARE @Lake44 uniqueidentifier = (SELECT TOP 1 lake_id FROM dbo.vw_lake WHERE lake_name IS NOT NULL);
+DECLARE @Lake44 uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake44, 2, N'CM Test44 Lake');
 DECLARE @Me44 uniqueidentifier = NEWID(), @Other44 uniqueidentifier = NEWID();
 DECLARE @Old44 uniqueidentifier = NEWID(), @New44 uniqueidentifier = NEWID(), @Theirs44 uniqueidentifier = NEWID();
 EXEC dbo.sp_add_catch_memo @id=@Old44, @lake_id=@Lake44, @userid=@Me44, @species=N'Perch', @catch_date='2026-05-01';
@@ -2031,7 +2035,8 @@ SET @tStart = SYSUTCDATETIME();
 
 -- 1. prepare data for unit test
 
-DECLARE @Lake45 uniqueidentifier = (SELECT TOP 1 lake_id FROM dbo.lake);
+DECLARE @Lake45 uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake45, 2, N'CM Test45 Lake');
 DECLARE @Me45 uniqueidentifier = NEWID();
 DECLARE @A45 uniqueidentifier = NEWID(), @B45 uniqueidentifier = NEWID();
 EXEC dbo.sp_add_catch_memo @id=@A45, @lake_id=@Lake45, @userid=@Me45, @species=N'Bass';
