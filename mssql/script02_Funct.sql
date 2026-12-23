@@ -4989,6 +4989,75 @@ END
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
 -----------------------------------------------------------------------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_account_deletion_list' AND xtype = 'IF')
+    DROP FUNCTION dbo.fn_account_deletion_list
+GO
+-- fn_account_deletion_list : the deletion requests an admin still has to complete (envfish-droid P4-04), with the date
+-- each is due (30 days after it was asked) and how much public content the account has.
+-- Called by: FishTracker Editor/Moderation.aspx.
+CREATE OR ALTER FUNCTION dbo.fn_account_deletion_list ()
+RETURNS TABLE
+AS
+RETURN
+(
+    SELECT d.account_deletion_userid AS userid, u.userName, u.email, d.account_deletion_source AS source,
+           d.account_deletion_requested AS requested, DATEADD(DAY, 30, d.account_deletion_requested) AS due,
+           (SELECT COUNT(*) FROM dbo.catch_memo m WHERE m.catch_memo_userid = d.account_deletion_userid) AS catches,
+           (SELECT COUNT(*) FROM dbo.catch_memo m
+             WHERE m.catch_memo_userid = d.account_deletion_userid AND m.catch_memo_private = 0
+               AND (m.catch_memo_catch_date IS NOT NULL
+                    OR EXISTS (SELECT 1 FROM dbo.catch_memo_photo p
+                                WHERE p.catch_memo_photo_memoid = m.catch_memo_id AND p.catch_memo_photo_hidden = 0))) AS sharedCatches,
+           (SELECT COUNT(*) FROM dbo.lake_comment c
+             WHERE c.lake_comment_userid = d.account_deletion_userid AND c.lake_comment_deleted = 0)
+         + (SELECT COUNT(*) FROM dbo.catch_memo_comment c
+             WHERE c.catch_memo_comment_userid = d.account_deletion_userid AND c.catch_memo_comment_deleted = 0) AS comments
+      FROM dbo.account_deletion d
+      JOIN dbo.Users u ON u.id = d.account_deletion_userid
+     WHERE d.account_deletion_completed IS NULL
+);
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_content_report_queue' AND xtype = 'IF')
+    DROP FUNCTION dbo.fn_content_report_queue
+GO
+-- fn_content_report_queue : the reported comments and catch logs waiting for an admin (envfish-droid P4-04), one row
+-- per item: how many accounts reported it, their reasons, and the item itself. kind 1 water-body comment, 2 catch log.
+-- Called by: FishTracker Editor/Moderation.aspx.
+CREATE OR ALTER FUNCTION dbo.fn_content_report_queue ()
+RETURNS TABLE
+AS
+RETURN
+(
+    SELECT q.kind, q.target, q.reports, q.firstReported,
+           STUFF((SELECT N'; ' + r.content_report_reason
+                    FROM dbo.content_report r
+                   WHERE r.content_report_kind = q.kind AND r.content_report_target = q.target
+                     AND r.content_report_status = 0 AND r.content_report_reason IS NOT NULL
+                   ORDER BY r.content_report_created
+                     FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 2, N'') AS reasons,
+           CASE WHEN q.kind = 1 THEN CAST(c.lake_comment_text AS nvarchar(max))
+                ELSE STUFF(COALESCE(N' | ' + NULLIF(COALESCE(NULLIF(m.catch_memo_species, N''), f.fish_name), N''), N'')
+                         + COALESCE(N' | ' + NULLIF(m.catch_memo_angler, N''), N'')
+                         + COALESCE(N' | ' + NULLIF(m.catch_memo_title, N''), N'')
+                         + COALESCE(N' | ' + NULLIF(CAST(m.catch_memo_text AS nvarchar(max)), N''), N''), 1, 3, N'') END AS body,
+           CAST(u.userName AS nvarchar(64)) AS author,
+           COALESCE(c.lake_comment_userid, m.catch_memo_userid) AS authorId,
+           l.lake_id AS lakeId, l.lake_name AS lakeName,
+           (SELECT COUNT(*) FROM dbo.catch_memo_photo p WHERE p.catch_memo_photo_memoid = m.catch_memo_id AND p.catch_memo_photo_hidden = 0) AS photos
+      FROM (SELECT content_report_kind AS kind, content_report_target AS target,
+                   COUNT(DISTINCT content_report_userid) AS reports, MIN(content_report_created) AS firstReported
+              FROM dbo.content_report
+             WHERE content_report_status = 0
+             GROUP BY content_report_kind, content_report_target) q
+      LEFT JOIN dbo.lake_comment c ON q.kind = 1 AND c.lake_comment_id = q.target
+      LEFT JOIN dbo.catch_memo m   ON q.kind = 2 AND m.catch_memo_id = q.target
+      LEFT JOIN dbo.fish f         ON f.fish_id = m.catch_memo_fish_id
+      LEFT JOIN dbo.Users u        ON u.id = COALESCE(c.lake_comment_userid, m.catch_memo_userid)
+      LEFT JOIN dbo.lake l         ON l.lake_id = COALESCE(c.lake_comment_lakeid, m.catch_memo_lake_id)
+);
+GO
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_catch_memo_get' AND xtype = 'IF')
     DROP function dbo.fn_catch_memo_get
 GO

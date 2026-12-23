@@ -2894,6 +2894,45 @@ GO
 
 -----------------------------------------------------------------------------------------------------------------------------------------------
 -----------------------------------------------------------------------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------------------------------------------------------------------
+-- account_deletion : accounts whose owner asked for them to be deleted (envfish-droid P4-04). A row is added by
+-- sp_account_deletion_request, which disables the account at once; an admin erases the data within 30 days with
+-- sp_account_deletion_complete, which stamps _completed. Nothing deletes on a timer. Read by fn_account_deletion_list.
+CREATE TABLE dbo.account_deletion
+    (
+        account_deletion_userid       UNIQUEIDENTIFIER NOT NULL CONSTRAINT PK_account_deletion PRIMARY KEY,  -- dbo.Users.id
+        account_deletion_source       VARCHAR(8)       NOT NULL
+            CONSTRAINT CH_account_deletion_source CHECK (account_deletion_source IN ('app', 'web', 'admin')),
+        account_deletion_requested    DATETIME2        NOT NULL CONSTRAINT DF_account_deletion_requested DEFAULT SYSUTCDATETIME(),
+        account_deletion_completed    DATETIME2        NULL,
+        account_deletion_completed_by UNIQUEIDENTIFIER NULL      -- the admin's dbo.Users.id
+    );
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
+-- content_report : one account's report of another angler's water-body comment (kind 1, lake_comment_id) or shared
+-- catch log (kind 2, catch_memo_id), envfish-droid P4-04. status 0 waits for an admin, 1 the admin removed the item,
+-- 2 the admin kept it. A reported item stays visible until it is removed. No FK: the target is in one of two tables.
+-- Written only by sp_content_report_add / sp_content_report_decide, read by fn_content_report_queue.
+CREATE TABLE dbo.content_report
+    (
+        -- v7 guid via sp_NewGuidV7 in sp_content_report_add (peer-to-peer replication, no IDENTITY)
+        content_report_id         UNIQUEIDENTIFIER NOT NULL CONSTRAINT PK_content_report PRIMARY KEY,
+        content_report_kind       TINYINT          NOT NULL CONSTRAINT CH_content_report_kind CHECK (content_report_kind IN (1, 2)),
+        content_report_target     UNIQUEIDENTIFIER NOT NULL,
+        content_report_userid     UNIQUEIDENTIFIER NOT NULL,   -- who reported it (dbo.Users.id)
+        content_report_reason     NVARCHAR(500)    NULL,
+        content_report_created    DATETIME2        NOT NULL CONSTRAINT DF_content_report_created DEFAULT SYSUTCDATETIME(),
+        content_report_status     TINYINT          NOT NULL CONSTRAINT DF_content_report_status DEFAULT 0
+            CONSTRAINT CH_content_report_status CHECK (content_report_status IN (0, 1, 2)),
+        content_report_decided    DATETIME2        NULL,
+        content_report_decided_by UNIQUEIDENTIFIER NULL        -- the admin's dbo.Users.id
+    );
+GO
+CREATE INDEX IX_content_report_target ON dbo.content_report (content_report_kind, content_report_target, content_report_status);
+GO
+CREATE INDEX IX_content_report_user ON dbo.content_report (content_report_userid, content_report_created);
+GO
+
 -- lake_comment : comments on a water body (envfish-droid P4-02, water-body page "Comments"). Same shape and rules as
 -- catch_memo_comment, but hanging off dbo.lake instead of a catch log: any signed-in account posts (at most 50 a UTC
 -- day), its author or an admin deletes. Soft delete: a deleted comment keeps its row and text and is left out of the

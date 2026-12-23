@@ -2,6 +2,15 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+## 2026-12-16 — account deletion requests and content reports (envfish-droid P4-04)
+
+New `dbo.account_deletion` with `sp_account_deletion_request` (disables the account at once and queues it) and
+`sp_account_deletion_complete` (admin only, within 30 days: private data erased, shared catches and live comments kept,
+the `Users` row kept as "Deleted user"), read by `fn_account_deletion_list`. New `dbo.content_report` with
+`sp_content_report_add` (20 per account per UTC day) / `sp_content_report_decide` (admin: remove or keep), read by
+`fn_content_report_queue`. `sp_add_catch_memo` keeps a catch log private once an admin removed it. Tests:
+`unit_test@AccountDeletion.sql` (7), `unit_test@ContentReport.sql` (6).
+
 - 2026-12-15: **envmap `park`: the rest of PAD-US 4.1 (Easement, Designation, Proclamation, Marine).**
   `park_load.py padus --class easement|designation|proclamation|marine|rest` reads USGS's public combined PAD-US 4.1
   feature service on ArcGIS Online (`Protection_Mechanism_Category_PADUS`, all five classes in one layer, FeatClass
