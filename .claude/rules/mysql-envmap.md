@@ -76,8 +76,10 @@ A water-body merge runs `sp_merge_lakes` here (shapes, dams, waterfalls and `lak
   (`--apply docker:mysql-local`). Readers must go through functions / procedures (none written yet). Tests: EnvmapPark.
   The NHDPlus / WBD modelling tables created beside it the same day moved to `geomap` (below).
 - **`lake_depth`** (envmap-only): depth contours of US / Canada lakes. Read only through `fn_lake_depth_geojson(lake,
-  detail, limit)` (2026-12-22; caller: the envmap service, `GET /lake/{id}/depth`): `lake_depth.lake_id` is not filled,
-  so it finds the contours inside the `Lake_Shape` outline. Probe the spatial index with the outline's ENVELOPE, never
+  detail, limit)` (2026-12-22; caller: the envmap service, `GET /lake/{id}/depth`): it finds the
+  contours inside the `Lake_Shape` outline and leaves out one linked to ANOTHER water body. `load/lake_depth_link.py`
+  fills `lake_id` by place, only where no other water body shows the contour; `sp_merge_lakes` moves the links; a
+  reload by `lake_depth_load.py` sets them back to NULL, so run the link step after it. Probe the spatial index with the outline's ENVELOPE, never
   the outline: MySQL parses a geometry argument again for every row (41 s -> 0.7 s on 3,500 contours). Tests:
   `EnvmapLakeDepthRead`.
 - Function parameters that compare with table text carry `CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`: a parameter
