@@ -2,6 +2,15 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-22: **MySQL `envmap.lake_depth.lake_id` for Ontario (LIOBATH)**. New `load/lake_depth_link.py` matches the
+  contours to `Lake_Shape` outlines by place (the source has no lake name or number) and writes
+  `ENVMAP_WRITE_lake_depth_link_liobath.sql`: 212,206 of 251,043 contours, 3,038 water bodies. 38,837 stay NULL: no
+  outline, or more than one water body shows the contour (Georgian Bay and other bays inside Lake Huron / Ontario), because
+  `fn_lake_depth_geojson` hides a contour linked to another id. **`sp_merge_lakes` now moves the links** (`depths` in its
+  result); without it a merge would hide the merged water body's contours. Test: `unit_test@EnvmapWrite.sql` 14 (failing
+  before the fix). On a copy, all 7,673 outlines near a contour answer the same as before, except Lake of the Isles (141 -> 300
+  contours). Order: `sp_merge_lakes`, then the link script. Applied to CTRL and production 2026-12-22.
+
 - 2026-12-22: **MySQL `envmap.fn_lake_depth_geojson(lake, detail, limit)`** — the depth contours (`lake_depth`) of one
   water body as a GeoJSON FeatureCollection, for the map of `Resources/wfRiverViewer.aspx` (through envmap 0.6.0 and
   docapi 1.68.0). `lake_depth.lake_id` is NULL on every row, so the contours are found inside the `Lake_Shape` outline;

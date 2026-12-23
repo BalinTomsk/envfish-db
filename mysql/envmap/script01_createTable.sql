@@ -304,8 +304,9 @@ CREATE TABLE park
 -- ------------------------------------------------------------------------------------------------------------
 -- lake_depth: depth contours of lakes (US and Canada), one row per contour line or depth polygon. envmap-only (not in
 --   MSSQL), added 2026-12-21. Loader: load/lake_depth_load.py (first source: Minnesota DNR, MN).
---   lake_id: the FishFind water body (dbo.lake.Lake_id), NULL until matched (envmap has no lake table; the match is
---   made against the source's own lake number, see depth_lake_ref, and written by a later step).
+--   lake_id: the FishFind water body (dbo.lake.Lake_id), NULL until matched (envmap has no lake table). LIOBATH (no lake
+--   name or number) is matched by place, load/lake_depth_link.py; NULL there = no outline, or more than one water body
+--   shows the contour (a bay inside a Great Lake).
 --   depth_lake_ref: the source's own lake id ('MN' DNR DOW number '48000200'), so a contour is matched to a water body
 --   by its state id and a reload keeps the match. depth_lake_name: the source's lake name.
 --   depth_m: depth in metres, positive downwards (source feet x 0.3048, rounded to 1 cm). 0 = the shoreline.

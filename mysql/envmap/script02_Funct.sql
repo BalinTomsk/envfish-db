@@ -208,8 +208,8 @@ END //
 
 -- ------------------------------------------------------------------------------------------------------------
 -- fn_lake_depth_geojson: the depth contours (isolines, lake_depth) of one water body, for the river viewer map.
---   lake_depth.lake_id is not filled yet, so the contours are found by place: those inside the water body's outline
---   (Lake_Shape type 2). A contour already matched to ANOTHER water body is left out.
+--   The contours are found by place: those inside the water body's outline (Lake_Shape type 2). lake_depth.lake_id is
+--   filled only for part of the rows (load/lake_depth_link.py); a contour linked to ANOTHER water body is left out.
 -- p_detail: simplification, as steps across the longer side of the outline (3000 = 1/3000 of the lake); NULL / <= 0 =
 --   as stored. p_limit: most contours to return, longest first; NULL -> 600, clamped 1..2000.
 -- Rules:
