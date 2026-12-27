@@ -2,6 +2,10 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-26: **`dbo.sp_fish_habitat_save`: an editor without a `Users` row is recorded as an empty name, not NULL**, as the
+  original `TFishEditor` save does (caller: aspcore `NativeFishHabitatCommands`). Test: `unit_test@FishHabitat.sql` 10,
+  failing before the fix. The procedure is not on production yet; the native save needs it.
+
 - 2026-12-16: **Account deletion requests and content reports (envfish-droid P4-04). Not applied to production.**
   New `dbo.account_deletion` with `sp_account_deletion_request` (disables the account at once and queues it) and
   `sp_account_deletion_complete` (admin only, within 30 days: private data erased, shared catches and live comments kept,
