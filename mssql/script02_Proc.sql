@@ -1174,7 +1174,8 @@ BEGIN
     BEGIN TRY
         DECLARE @userName varchar(128)='system';
         IF @editor IS NOT NULL AND @editor<>'00000000-0000-0000-0000-000000000000'
-            SET @userName=(SELECT TOP 1 userName FROM dbo.Users WHERE id=@editor);
+            -- GetSingleString answered an unknown account with an empty name.
+            SET @userName=ISNULL((SELECT TOP 1 userName FROM dbo.Users WHERE id=@editor),'');
         UPDATE dbo.fish_Rule SET habitat=ISNULL(TRY_CONVERT(int,JSON_VALUE(@body,'$.habitat')),0),
             feedsOver=ISNULL(TRY_CONVERT(int,JSON_VALUE(@body,'$.feedsOver')),0),
             react_color=ISNULL(TRY_CONVERT(int,JSON_VALUE(@body,'$.reactColor')),0),

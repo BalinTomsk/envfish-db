@@ -222,3 +222,21 @@ IF @pass=1 PRINT 'TEST 9 PASS ['+CAST(@ElapsedMs AS varchar)+'ms]: long invalid 
 ELSE RAISERROR('TEST 9 FAIL [%dms]: long invalid names must retain the later rule save phase',16,1,@ElapsedMs);
 IF @@TRANCOUNT>0 ROLLBACK TRAN Habitat_Test9;
 GO
+BEGIN TRAN Habitat_Test10
+DECLARE @test_name sysname=N'Habitat_Test10: an editor without a user row is recorded as an empty name';
+DECLARE @tStart datetime2=SYSUTCDATETIME(),@ElapsedMs int,@pass bit=0;
+BEGIN TRY
+SET NOCOUNT ON;
+DECLARE @fish uniqueidentifier=(SELECT TOP 1 fish_id FROM dbo.fish_Rule WHERE periodStart=-1 AND periodEnd=-1 ORDER BY fish_id);
+DECLARE @unknown uniqueidentifier=NEWID();
+EXEC dbo.sp_fish_habitat_save @fish,@unknown,N'{"name":"ut unknown editor","latin":"ut latin","habitat":3,"intervals":[]}';
+IF EXISTS(SELECT 1 FROM dbo.fish_Rule WHERE fish_id=@fish AND periodStart=-1 AND habitat=3 AND editor='') SET @pass=1;
+END TRY
+BEGIN CATCH
+PRINT ERROR_MESSAGE();
+END CATCH;
+SET @ElapsedMs=DATEDIFF(millisecond,@tStart,SYSUTCDATETIME());
+IF @pass=1 PRINT 'TEST 10 PASS ['+CAST(@ElapsedMs AS varchar)+'ms]: an editor without a user row is recorded as an empty name';
+ELSE RAISERROR('TEST 10 FAIL [%dms]: an editor without a user row must be recorded as an empty name',16,1,@ElapsedMs);
+IF @@TRANCOUNT>0 ROLLBACK TRAN Habitat_Test10;
+GO
