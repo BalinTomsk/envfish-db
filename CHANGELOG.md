@@ -577,7 +577,7 @@ Added sp_lake_description_save for Core NativeLakeDescriptionCommands, preservin
   sp_add_tributary without changing its reciprocal rules. Savepoint rollback covers forward rows
   and trigger effects; delete retains the legacy visibility/side guard. Eight regressions fail
   first and pass afterward. Fresh-schema suite: 713 PASS and the same 15 baseline failures.
-  See mssql/TRIBUTARY_EDITOR_CONTRACTS.md. No production deployment or table changes.
+  See mssql/TRIBUTARY_EDITOR_CONTRACTS.md. No table changes. Applied to production 2026-12-28.
 
 - 2026-11-30: **MySQL news: `sp_MergeLakes(merged lake, survivor)`, the news half of a lake merge**
   (`mysql/script02_Proc.sql`; called by hand from the Winhost control panel). Same name and argument order as the

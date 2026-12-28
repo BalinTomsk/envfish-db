@@ -1,7 +1,7 @@
 # Native tributary editor contracts
 
 Authorized scope: missing versioned editor contracts and localhost tests (user instruction,
-2026-11-30). No production deployment, table/index change, or production data change.
+2026-11-30). No table/index change or production data change. Installed in production 2026-12-28 (see Activation).
 
 Legacy specification: aspnet/Editor/EditTributary.aspx.cs, AddTributary / DeleteTributary /
 RunCoreCommand. Core caller: NativeTributaryEditorCommands.SendAsync.
@@ -49,6 +49,10 @@ unchanged baseline; no new failures. The credentials-free worktree configuration
 and sends no mail. Administrator browser parity remains a separate, pending check.
 
 ## Activation
+
+Both procedures were installed in production on 2026-12-28 with the user's approval; sp_add_tributary was left as it
+was. The setting is on for the local Core site only. No Add or delete has been run through them on production yet.
+With production's older sp_add_tributary, unit tests 2 and 7 fail by design.
 
 Apply only sp_tributary_editor_add and sp_tributary_editor_delete from script02_Proc.sql to the
 intended database before enabling TributaryEditor:NativeContracts. Keep the deployed sp_add_tributary
