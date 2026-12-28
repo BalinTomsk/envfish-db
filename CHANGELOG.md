@@ -2,6 +2,10 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-28: **Database sizes for the stats page.** `dbo.DatabaseSize`, `sp_database_size_report` and
+  `fn_database_size_list` (tab "Databases and sizes" of `stats/Default.aspx`). `mssql/deploy_database_size.sql` applies
+  them to a live database; run on CTRL envionx and production.
+
 - 2026-12-26: **`dbo.sp_fish_habitat_save`: an editor without a `Users` row is recorded as an empty name, not NULL**, as the
   original `TFishEditor` save does (caller: aspcore `NativeFishHabitatCommands`). Test: `unit_test@FishHabitat.sql` 10,
   failing before the fix. Applied to production 2026-12-26 (the whole procedure, which was not there before).

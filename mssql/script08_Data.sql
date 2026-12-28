@@ -935,3 +935,37 @@ IF NOT EXISTS (SELECT * FROM global_configuration WHERE config_attribute = 'ip_b
    VALUES ('ip_ban_window_days', '30', '30', 'int', 1)
 GO
 ------------------------------------------------------------------------------------------------------------------------------------------------------------
+--------------------------------------------------------------------------------------------------------
+--- Database sizes: the rows of stats/Default.aspx "Databases and sizes". Start values measured 2026-12-25.
+--------------------------------------------------------------------------------------------------------
+IF NOT EXISTS (SELECT 1 FROM dbo.DatabaseSize WHERE databaseName = 'production' AND machineName = 'Winhost')
+    INSERT INTO dbo.DatabaseSize (databaseName, machineName, engine, usedBy, sortOrder, sizeBytes, measuredUtc)
+    VALUES ('production', 'Winhost', 'SQL Server', 'website, docapi, env_service, adminservice', 10, NULL, NULL);
+IF NOT EXISTS (SELECT 1 FROM dbo.DatabaseSize WHERE databaseName = 'news' AND machineName = 'Winhost')
+    INSERT INTO dbo.DatabaseSize (databaseName, machineName, engine, usedBy, sortOrder, sizeBytes, measuredUtc)
+    VALUES ('news', 'Winhost', 'MySQL', 'csnews-env; news_idx reads it', 20, NULL, NULL);
+IF NOT EXISTS (SELECT 1 FROM dbo.DatabaseSize WHERE databaseName = 'envdata' AND machineName = 'debian-mysql')
+    INSERT INTO dbo.DatabaseSize (databaseName, machineName, engine, usedBy, sortOrder, sizeBytes, measuredUtc)
+    VALUES ('envdata', 'debian-mysql', 'MySQL 8.4', 'water and weather pushers, env_service', 30, 1578400481, '2026-12-25');
+IF NOT EXISTS (SELECT 1 FROM dbo.DatabaseSize WHERE databaseName = 'envmap' AND machineName = 'debian-mysql')
+    INSERT INTO dbo.DatabaseSize (databaseName, machineName, engine, usedBy, sortOrder, sizeBytes, measuredUtc)
+    VALUES ('envmap', 'debian-mysql', 'MySQL 8.4', 'envmap service', 40, 5787468431, '2026-12-25');
+IF NOT EXISTS (SELECT 1 FROM dbo.DatabaseSize WHERE databaseName = 'envdata' AND machineName = 'CTRL')
+    INSERT INTO dbo.DatabaseSize (databaseName, machineName, engine, usedBy, sortOrder, sizeBytes, measuredUtc)
+    VALUES ('envdata', 'CTRL', 'MySQL 8.0', 'historical copy jobs', 50, 1116691497, '2026-12-25');
+IF NOT EXISTS (SELECT 1 FROM dbo.DatabaseSize WHERE databaseName = 'envmap' AND machineName = 'CTRL')
+    INSERT INTO dbo.DatabaseSize (databaseName, machineName, engine, usedBy, sortOrder, sizeBytes, measuredUtc)
+    VALUES ('envmap', 'CTRL', 'MySQL 8.0', 'import scripts', 60, 5508295557, '2026-12-25');
+IF NOT EXISTS (SELECT 1 FROM dbo.DatabaseSize WHERE databaseName = 'historical' AND machineName = 'CTRL')
+    INSERT INTO dbo.DatabaseSize (databaseName, machineName, engine, usedBy, sortOrder, sizeBytes, measuredUtc)
+    VALUES ('historical', 'CTRL', 'MySQL 8.0', 'archive; no service reads it yet', 70, 955630223, '2026-12-25');
+IF NOT EXISTS (SELECT 1 FROM dbo.DatabaseSize WHERE databaseName = 'geomap' AND machineName = 'CTRL')
+    INSERT INTO dbo.DatabaseSize (databaseName, machineName, engine, usedBy, sortOrder, sizeBytes, measuredUtc)
+    VALUES ('geomap', 'CTRL', 'MySQL 8.0', 'modelling', 80, 311921999872, '2026-12-25');
+IF NOT EXISTS (SELECT 1 FROM dbo.DatabaseSize WHERE databaseName = 'news_articles, news_articles_bm25' AND machineName = 'CTRL')
+    INSERT INTO dbo.DatabaseSize (databaseName, machineName, engine, usedBy, sortOrder, sizeBytes, measuredUtc)
+    VALUES ('news_articles, news_articles_bm25', 'CTRL', 'Qdrant', 'news_idx', 90, 536870912, '2026-12-25');
+IF NOT EXISTS (SELECT 1 FROM dbo.DatabaseSize WHERE databaseName = 'SQLite files (accounts mirror, keys)' AND machineName = 'debian-cproxy')
+    INSERT INTO dbo.DatabaseSize (databaseName, machineName, engine, usedBy, sortOrder, sizeBytes, measuredUtc)
+    VALUES ('SQLite files (accounts mirror, keys)', 'debian-cproxy', 'SQLite', 'cproxy; mproxy reads the accounts mirror', 100, NULL, NULL);
+GO
