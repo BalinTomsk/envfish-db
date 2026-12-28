@@ -2190,6 +2190,31 @@ ALTER TABLE ServiceRequestCount ADD CONSTRAINT FK_SRC_ServiceStatus FOREIGN KEY 
 GO
 -------------------------------------------------------------------------------------------------------
 -------------------------------------------------------------------------------------------------------
+--------------------------------------------------------------------------------------------------------
+---  Database sizes shown on fishfind-frontend stats/Default.aspx (tab "Databases and sizes"), one row per
+---  (database, machine). Renewed once a day through dbo.sp_database_size_report: efcs-backend adminservice
+---  measures production SQL Server, news, envdata and envmap; adminservice/tools/Report-CtrlDatabaseSizes.ps1
+---  measures the CTRL databases. Read through dbo.fn_database_size_list. Rows are seeded in script08_Data.sql.
+--------------------------------------------------------------------------------------------------------
+CREATE TABLE DatabaseSize
+(
+    id           uniqueidentifier NOT NULL,
+    databaseName varchar(64)   NOT NULL,
+    machineName  varchar(64)   NOT NULL,
+    engine       varchar(32)   NOT NULL,
+    usedBy       varchar(256)  NULL,
+    sortOrder    int           NOT NULL,
+    sizeBytes    bigint        NULL,        -- NULL until measured
+    measuredUtc  datetime2(0)  NULL
+)
+GO
+ALTER TABLE DatabaseSize ADD CONSTRAINT PK_DatabaseSize PRIMARY KEY CLUSTERED (id)
+GO
+ALTER TABLE DatabaseSize ADD CONSTRAINT DF_DatabaseSize_id DEFAULT NEWSEQUENTIALID() FOR id
+GO
+CREATE UNIQUE NONCLUSTERED INDEX UK_DatabaseSize_name ON DatabaseSize(databaseName, machineName)
+GO
+--------------------------------------------------------------------------------------------------------
 CREATE TABLE USPost
 (
     zip         int NOT NULL,
