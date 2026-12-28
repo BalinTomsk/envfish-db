@@ -546,7 +546,7 @@ Added read-only fn_portal_footer_counter for FishFind.PortalServices.SqlPortalFo
 
 ## 2026-12-01 — staged native fish-assignment editor
 
-Added reusable vw_lake_fish_assignment for the full editor's replacement/history/owned-delete behavior, reusing unchanged spAddFish for suggestions. Reconciled source lake_fish.sid to verified deployed IDENTITY(1,1) NOT NULL; no live ALTER. Six failing-first regressions pass; fresh suite has 740 PASS and the same 15 baseline failures. Core has 624 passing checks plus 16 original-handler localhost checks. Production is unchanged. See mssql/LAKE_FISH_EDITOR_CONTRACTS.md.
+Added reusable vw_lake_fish_assignment for the full editor's replacement/history/owned-delete behavior, reusing unchanged spAddFish for suggestions. Reconciled source lake_fish.sid to verified deployed IDENTITY(1,1) NOT NULL; no live ALTER. Six failing-first regressions pass; fresh suite has 740 PASS and the same 15 baseline failures. Core has 624 passing checks plus 16 original-handler localhost checks. The view was **applied to production 2026-12-28**. See mssql/LAKE_FISH_EDITOR_CONTRACTS.md.
 
 ## 2026-12-01 — staged native water-body photo editor
 
