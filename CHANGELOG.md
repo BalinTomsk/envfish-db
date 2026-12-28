@@ -2,6 +2,9 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-28: **New "Used by" text for CTRL `envdata` and `envmap`** in the database size rows. The seed script also moves
+  the old start text on existing rows. Applied to CTRL envionx and production.
+
 - 2026-12-28: **Database sizes for the stats page.** `dbo.DatabaseSize`, `sp_database_size_report` and
   `fn_database_size_list` (tab "Databases and sizes" of `stats/Default.aspx`). `mssql/deploy_database_size.sql` applies
   them to a live database; run on CTRL envionx and production.

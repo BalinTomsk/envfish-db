@@ -952,10 +952,15 @@ IF NOT EXISTS (SELECT 1 FROM dbo.DatabaseSize WHERE databaseName = 'envmap' AND 
     VALUES ('envmap', 'debian-mysql', 'MySQL 8.4', 'envmap service', 40, 5787468431, '2026-12-25');
 IF NOT EXISTS (SELECT 1 FROM dbo.DatabaseSize WHERE databaseName = 'envdata' AND machineName = 'CTRL')
     INSERT INTO dbo.DatabaseSize (databaseName, machineName, engine, usedBy, sortOrder, sizeBytes, measuredUtc)
-    VALUES ('envdata', 'CTRL', 'MySQL 8.0', 'historical copy jobs', 50, 1116691497, '2026-12-25');
+    VALUES ('envdata', 'CTRL', 'MySQL 8.0', 'two way replication db from debian-mysql.envdata - actual weather and water state (60 days) and forecast (7 days)', 50, 1116691497, '2026-12-25');
 IF NOT EXISTS (SELECT 1 FROM dbo.DatabaseSize WHERE databaseName = 'envmap' AND machineName = 'CTRL')
     INSERT INTO dbo.DatabaseSize (databaseName, machineName, engine, usedBy, sortOrder, sizeBytes, measuredUtc)
-    VALUES ('envmap', 'CTRL', 'MySQL 8.0', 'import scripts', 60, 5508295557, '2026-12-25');
+    VALUES ('envmap', 'CTRL', 'MySQL 8.0', 'lake related isolines and service information (fishing spots, ...)', 60, 5508295557, '2026-12-25');
+-- Rows seeded before 2026-12-28 still hold the old text.
+UPDATE dbo.DatabaseSize SET usedBy = 'two way replication db from debian-mysql.envdata - actual weather and water state (60 days) and forecast (7 days)'
+    WHERE databaseName = 'envdata' AND machineName = 'CTRL' AND usedBy = 'historical copy jobs';
+UPDATE dbo.DatabaseSize SET usedBy = 'lake related isolines and service information (fishing spots, ...)'
+    WHERE databaseName = 'envmap' AND machineName = 'CTRL' AND usedBy = 'import scripts';
 IF NOT EXISTS (SELECT 1 FROM dbo.DatabaseSize WHERE databaseName = 'historical' AND machineName = 'CTRL')
     INSERT INTO dbo.DatabaseSize (databaseName, machineName, engine, usedBy, sortOrder, sizeBytes, measuredUtc)
     VALUES ('historical', 'CTRL', 'MySQL 8.0', 'archive; no service reads it yet', 70, 955630223, '2026-12-25');
