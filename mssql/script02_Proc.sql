@@ -3966,7 +3966,10 @@ BEGIN
     IF @result = 1 AND @remove = 1
     BEGIN
         IF @kind = 1
-            UPDATE dbo.lake_comment SET lake_comment_deleted = 1 WHERE lake_comment_id = @target;
+            -- a comment its author already deleted keeps that time
+            UPDATE dbo.lake_comment
+               SET lake_comment_deleted = 1, lake_comment_deleted_utc = COALESCE(lake_comment_deleted_utc, SYSUTCDATETIME())
+             WHERE lake_comment_id = @target;
         ELSE
             UPDATE dbo.catch_memo SET catch_memo_private = 1, catch_memo_updated = SYSUTCDATETIME() WHERE catch_memo_id = @target;
     END;
@@ -4023,8 +4026,8 @@ GO
 IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_lake_comment_delete' AND type = 'P')
     DROP PROCEDURE dbo.sp_lake_comment_delete
 GO
--- sp_lake_comment_delete : SOFT-delete comment @comment_id on water body @lake (the row and text stay, the list leaves
--- it out). Its author may delete it, an admin (@is_admin = 1) any. @result: 1 deleted, 0 no such comment on that water
+-- sp_lake_comment_delete : SOFT-delete comment @comment_id on water body @lake (the list leaves it out; the row and text
+-- stay 30 days, until sp_lake_comment_purge). Its author may delete it, an admin (@is_admin = 1) any. @result: 1 deleted, 0 no such comment on that water
 -- body (or already deleted), -1 written by another account.
 -- Called by: docapi RiverCommentController PATCH /api/v1/river/comments/{guid}/{commentId} (envfish-droid "Comments").
 CREATE OR ALTER PROCEDURE dbo.sp_lake_comment_delete
@@ -4049,9 +4052,45 @@ BEGIN
         SET @result = -1;
         RETURN;
     END
-    UPDATE dbo.lake_comment SET lake_comment_deleted = 1
+    UPDATE dbo.lake_comment SET lake_comment_deleted = 1, lake_comment_deleted_utc = SYSUTCDATETIME()
      WHERE lake_comment_id = @comment_id AND lake_comment_deleted = 0;
     SET @result = CASE WHEN @@ROWCOUNT = 1 THEN 1 ELSE 0 END;
+END
+GO
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_lake_comment_purge' AND type = 'P')
+    DROP PROCEDURE dbo.sp_lake_comment_purge
+GO
+-- sp_lake_comment_purge : removes for good the water-body comments deleted more than @olderThanDays days ago (by their
+-- author or by an admin). A deleted comment without a time gets the current one, so its days start now. A waiting report
+-- of a comment that no longer exists is closed as removed (status 1, decided_by NULL = by the purge), or the admin
+-- queue would show it empty for ever; the report row itself stays. Safe to run at any time, any number of times.
+--   @deleted  the number of comments removed, -1 when @olderThanDays is NULL or below 1 (nothing is done)
+-- Called by: docapi DeletedCommentPurger, every 6 hours.
+CREATE OR ALTER PROCEDURE dbo.sp_lake_comment_purge
+    @olderThanDays INT = 30,
+    @deleted       INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    IF @olderThanDays IS NULL OR @olderThanDays < 1
+    BEGIN
+        SET @deleted = -1;
+        RETURN;
+    END;
+    BEGIN TRANSACTION;
+    UPDATE dbo.lake_comment SET lake_comment_deleted_utc = SYSUTCDATETIME()
+     WHERE lake_comment_deleted = 1 AND lake_comment_deleted_utc IS NULL;
+    DELETE FROM dbo.lake_comment
+     WHERE lake_comment_deleted = 1 AND lake_comment_deleted_utc < DATEADD(DAY, -@olderThanDays, SYSUTCDATETIME());
+    SET @deleted = @@ROWCOUNT;
+    UPDATE r SET content_report_status = 1, content_report_decided = SYSUTCDATETIME()
+      FROM dbo.content_report r
+     WHERE r.content_report_kind = 1 AND r.content_report_status = 0
+       AND NOT EXISTS (SELECT 1 FROM dbo.lake_comment c WHERE c.lake_comment_id = r.content_report_target);
+    COMMIT TRANSACTION;
 END
 GO
 
