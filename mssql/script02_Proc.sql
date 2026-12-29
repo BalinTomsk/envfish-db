@@ -858,6 +858,8 @@ GO
 --                   and adds fish_location for its stations; a shared one keeps the survivor's row; lake_bytefish follows
 --   Lake_State    : a month the survivor has keeps its values and fills NULLs; other months move
 --   Lake.line_m   : the larger of the two (gen_line_m.py later sets it from envmap's merged shapes)
+--   user_follow   : followers of the merged row follow the survivor; an account that follows both keeps one row, with the
+--                   earlier date
 --   other tables  : WaterStation, spot, fish_spot, user_spot, catch_memo, lake_comment, catch_pending_fish, zone_regulations,
 --                   regulations, fish_record, fish_Rule, lake_image (duplicates of a survivor row are dropped where a
 --                   unique key would refuse them)
@@ -1062,6 +1064,15 @@ BEGIN TRY
     UPDATE dbo.fish_Rule          SET lake_id = @toLake                    WHERE lake_id = @fromLake;
     UPDATE dbo.lake_image         SET lake_image_ownerid = @toLake         WHERE lake_image_ownerid = @fromLake;
     -- unique keys that include the lake: drop the merged row's duplicates of a survivor row, move the rest
+    UPDATE k SET user_follow_created = f.user_follow_created
+      FROM dbo.user_follow k
+      JOIN dbo.user_follow f ON f.user_follow_userid = k.user_follow_userid AND f.user_follow_kind = 1 AND f.user_follow_target = @fromLake
+     WHERE k.user_follow_kind = 1 AND k.user_follow_target = @toLake AND f.user_follow_created < k.user_follow_created;
+    DELETE f FROM dbo.user_follow f
+     WHERE f.user_follow_kind = 1 AND f.user_follow_target = @fromLake
+       AND EXISTS (SELECT 1 FROM dbo.user_follow k WHERE k.user_follow_userid = f.user_follow_userid
+                                                     AND k.user_follow_kind = 1 AND k.user_follow_target = @toLake);
+    UPDATE dbo.user_follow SET user_follow_target = @toLake WHERE user_follow_kind = 1 AND user_follow_target = @fromLake;
     DELETE r FROM dbo.fish_record r
      WHERE r.lake_id = @fromLake
        AND EXISTS (SELECT 1 FROM dbo.fish_record k WHERE k.lake_id = @toLake AND k.fish_id = r.fish_id AND k.stamp = r.stamp);
@@ -3474,6 +3485,79 @@ BEGIN
 END
 GO
 ------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_push_device_set' AND type = 'P')
+    DROP PROCEDURE dbo.sp_push_device_set
+GO
+-- sp_push_device_set : account @userid wants push alerts on the phone that holds FCM token @token. A token another
+-- account had moves to this one. Registering again only moves push_device_seen, so a retried call is safe. An account
+-- keeps the 10 devices it registered last: an 11th replaces the one registered longest ago (an app that was removed
+-- leaves its token behind, and refusing would shut out the phone in use).
+--   @result  1 registered, -2 bad token (shorter than 32 or longer than 4096 characters), -3 no such live account
+-- Called by: docapi PushDeviceController POST /api/v1/push/device (envfish-droid News alerts switch).
+CREATE OR ALTER PROCEDURE dbo.sp_push_device_set
+    @userid UNIQUEIDENTIFIER,
+    @token  VARCHAR(MAX),        -- MAX, so a longer one is refused here and not cut off
+    @result INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    IF ISNULL(DATALENGTH(@token), 0) NOT BETWEEN 32 AND 4096
+    BEGIN
+        SET @result = -2;
+        RETURN;
+    END;
+    DECLARE @hash BINARY(32) = HASHBYTES('SHA2_256', @token), @now DATETIME2 = SYSUTCDATETIME(), @live UNIQUEIDENTIFIER, @lock INT;
+    BEGIN TRANSACTION;
+    -- one registration at a time (they are rare and short): two accounts swapping phones would deadlock, and two phones
+    -- of one account could pass the limit of 10
+    EXEC @lock = sp_getapplock @Resource = N'sp_push_device_set', @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 3000;
+    IF @lock < 0
+        THROW 50000, N'sp_push_device_set: another registration is still running', 1;
+    -- this lock makes sp_account_deletion_request wait, or this call wait for it: no row appears after its clean-up
+    SELECT @live = id FROM dbo.Users WITH (UPDLOCK, ROWLOCK) WHERE id = @userid AND deleted = 0;
+    IF @live IS NULL
+    BEGIN
+        COMMIT TRANSACTION;
+        SET @result = -3;
+        RETURN;
+    END;
+    UPDATE dbo.push_device
+       SET push_device_created = CASE WHEN push_device_userid = @userid THEN push_device_created ELSE @now END,
+           push_device_userid = @userid, push_device_seen = @now
+     WHERE push_device_hash = @hash;
+    IF @@ROWCOUNT = 0
+        INSERT INTO dbo.push_device (push_device_hash, push_device_userid, push_device_token, push_device_created, push_device_seen)
+        VALUES (@hash, @userid, @token, @now, @now);
+    DELETE d FROM (SELECT ROW_NUMBER() OVER (ORDER BY CASE WHEN push_device_hash = @hash THEN 0 ELSE 1 END,
+                                                      push_device_seen DESC, push_device_hash) AS n
+                     FROM dbo.push_device WHERE push_device_userid = @userid) d
+     WHERE d.n > 10;
+    COMMIT TRANSACTION;
+    SET @result = 1;
+END
+GO
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_push_device_remove' AND type = 'P')
+    DROP PROCEDURE dbo.sp_push_device_remove
+GO
+-- sp_push_device_remove : no more push alerts for account @userid on the phone that holds FCM token @token (sign-out, or
+-- the News alerts switch goes off). Only the account's own row: a token that moved to another account stays there.
+--   @result  1 removed, 0 the account has no such device (repeating is harmless)
+-- Called by: docapi PushDeviceController POST /api/v1/push/device/remove (envfish-droid).
+CREATE OR ALTER PROCEDURE dbo.sp_push_device_remove
+    @userid UNIQUEIDENTIFIER,
+    @token  VARCHAR(MAX),
+    @result INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DELETE FROM dbo.push_device
+     WHERE push_device_hash = CONVERT(BINARY(32), HASHBYTES('SHA2_256', @token)) AND push_device_userid = @userid;
+    SET @result = @@ROWCOUNT;
+END
+GO
+------------------------------------------------------------------------------------------------------------------------------------------------------------
 ------------------------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_add_catch_memo_photo' AND type = 'P')
     DROP PROCEDURE dbo.sp_add_catch_memo_photo
@@ -3739,7 +3823,7 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_account_deletion_reques
     DROP PROCEDURE dbo.sp_account_deletion_request
 GO
 -- sp_account_deletion_request : the owner of account @userid asks for it to be deleted. The account is disabled at once
--- (soft-deleted, its external sign-ins, e-mail change links and API / MCP keys removed) and queued in
+-- (soft-deleted, its external sign-ins, e-mail change links, API / MCP keys and push devices removed) and queued in
 -- dbo.account_deletion for an admin. No content is erased here. Asking again is harmless.
 --   @result  1 queued (now or before), -2 an admin account (it must drop its admin rights first),
 --            -3 no such live account and no request waiting
@@ -3777,6 +3861,7 @@ BEGIN
     DELETE FROM dbo.EmailChangeToken WHERE userId = @userid;
     DELETE FROM dbo.user_api_key WHERE user_api_key_userid = @userid;
     DELETE FROM dbo.user_mcp_key WHERE user_mcp_key_userid = @userid;
+    DELETE FROM dbo.push_device WHERE push_device_userid = @userid;
     COMMIT TRANSACTION;
     SET @result = 1;
 END
@@ -3788,7 +3873,7 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_account_deletion_comple
 GO
 -- sp_account_deletion_complete : admin @actor erases the data of account @userid, which asked for it. Cannot be undone.
 --   Deleted : private catch logs, catch logs that were never public (no date and no visible photo), hidden photos,
---             saved spots, follows, messages sent and received, blocks, photo likes, open species suggestions,
+--             saved spots, follows, push devices, messages sent and received, blocks, photo likes, open species suggestions,
 --             comments the author had already deleted, sign-in links and keys.
 --   Kept    : shared catch logs with their visible photos, and live comments. They stay attached to the Users row,
 --             which is kept as "Deleted user" with no name, e-mail, phone, postal code or address. Users_Prime and
@@ -3842,6 +3927,7 @@ BEGIN
     DELETE FROM dbo.catch_pending_fish WHERE catch_pending_fish_userid = @userid AND catch_pending_fish_status = 0;
     DELETE FROM dbo.user_spot WHERE user_spot_userid = @userid;
     DELETE FROM dbo.user_follow WHERE user_follow_userid = @userid;
+    DELETE FROM dbo.push_device WHERE push_device_userid = @userid;
     DELETE FROM dbo.user_api_key WHERE user_api_key_userid = @userid;
     DELETE FROM dbo.user_mcp_key WHERE user_mcp_key_userid = @userid;
     DELETE FROM dbo.EmailChangeToken WHERE userId = @userid;
