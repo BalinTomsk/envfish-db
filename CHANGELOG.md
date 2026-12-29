@@ -2,6 +2,16 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-28: **MySQL `envdata.sp_station_weather_claim`: forecast runs share one list, oldest forecast first. Applied to
+  production 2026-12-28.** Each US forecast run took its 900 stations at random and on its own, so the three daily runs
+  overlapped and some stations waited longer than a forecast reaches: 388 of 7,055 US stations with fish had no current
+  forecast (372 outdated, 16 never served), as a random pick predicts. The new procedure returns the stations with the
+  oldest forecast and records them in the new table `weather_claim`, so runs that start at the same time get different
+  ones. A station a provider took without saving a forecast goes to another provider first. `sp_station_weather_due` stays
+  for current-conditions providers and single-station runs. Used by the weather services since C# 11.2.0 and Java 2.1.0;
+  older versions ignore it. Tests: `unit_test@EnvdataWeather.sql` 11-16, failing before the change. Local run with 7,055
+  stations and three simultaneous sessions: 2,700 different stations a day, no forecast older than 3 days.
+
 - 2026-12-28: **New "Used by" text for CTRL `envdata` and `envmap`** in the database size rows. The seed script also moves
   the old start text on existing rows. Applied to CTRL envionx and production.
 
