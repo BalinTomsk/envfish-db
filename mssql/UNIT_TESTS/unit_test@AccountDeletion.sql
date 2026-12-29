@@ -12,6 +12,7 @@ GO
   TEST 5 - spots, follows, messages both ways, blocks, likes and open species suggestions go
   TEST 6 - live comments stay under "Deleted user"; comments the author had deleted are erased
   TEST 7 - the Users row and its copies keep no name, e-mail, phone or address; a second run changes nothing
+  TEST 8 - push devices go at the request, not 30 days later; completing removes any left; others keep theirs
 */
 
 BEGIN TRAN AD_Test1
@@ -227,4 +228,35 @@ IF @Err IS NOT NULL OR ISNULL(@R2,0) <> 1 OR ISNULL(@R3,9) <> 0 OR @Row <> 1 OR 
 ELSE
     print 'TEST 7 PASS: no name, e-mail, phone or address left; second run is a no-op'
 ROLLBACK TRAN
+GO
+
+BEGIN TRAN AD_Test8
+DECLARE @R1 int, @R2 int, @R3 int, @AtRequest int, @Later int, @Others int, @Err nvarchar(2048);
+BEGIN TRY  SET NOCOUNT ON;
+DECLARE @U uniqueidentifier = NEWID(), @O uniqueidentifier = NEWID(), @A uniqueidentifier = NEWID();
+DECLARE @T1 varchar(4096) = 'ad8:1:' + REPLICATE('a', 140), @T2 varchar(4096) = 'ad8:2:' + REPLICATE('a', 140), @T3 varchar(4096) = 'ad8:3:' + REPLICATE('a', 140);
+INSERT INTO dbo.Users (id, userName, psw, firstName, lastName, email, question, answer, authType, deleted, access, userType)
+VALUES (@U, 'ad_u8', 0x00000000000000000000000000000000, N'F', N'L', 'ad8@test', N'q', 0x00000000000000000000000000000000, N'Local', 0, 0, 1)
+     , (@O, 'ad_o8', 0x00000000000000000000000000000000, N'F', N'L', 'ad8o@test', N'q', 0x00000000000000000000000000000000, N'Local', 0, 0, 1)
+     , (@A, 'ad_a8', 0x00000000000000000000000000000000, N'F', N'L', 'ad8a@test', N'q', 0x00000000000000000000000000000000, N'Local', 0, 255, 47);
+EXEC dbo.sp_push_device_set @userid=@U, @token=@T1;
+EXEC dbo.sp_push_device_set @userid=@U, @token=@T2;
+EXEC dbo.sp_push_device_set @userid=@O, @token=@T3;
+
+EXEC dbo.sp_account_deletion_request @userid=@U, @source='app', @result=@R1 OUTPUT;
+SELECT @AtRequest = COUNT(*) FROM dbo.push_device WHERE push_device_userid = @U;
+EXEC dbo.sp_push_device_set @userid=@U, @token=@T1, @result=@R2 OUTPUT;    -- a phone that is still signed in
+INSERT INTO dbo.push_device (push_device_hash, push_device_userid, push_device_token) VALUES (HASHBYTES('SHA2_256', @T2), @U, @T2);  -- as from another node
+EXEC dbo.sp_account_deletion_complete @actor=@A, @userid=@U, @result=@R3 OUTPUT;
+SELECT @Later = COUNT(*) FROM dbo.push_device WHERE push_device_userid = @U;
+SELECT @Others = COUNT(*) FROM dbo.push_device WHERE push_device_userid = @O;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE();
+END CATCH
+IF @Err IS NOT NULL OR ISNULL(@R1,0) <> 1 OR @AtRequest <> 0 OR ISNULL(@R2,0) <> -3 OR ISNULL(@R3,0) <> 1 OR @Later <> 0 OR @Others <> 1
+   RAISERROR ('TEST 8 FAIL: push devices %s', 16, -1, @Err)
+ELSE
+    print 'TEST 8 PASS: push devices go at the request, others keep theirs'
+IF @@TRANCOUNT > 0 ROLLBACK TRAN
 GO

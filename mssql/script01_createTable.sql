@@ -2731,6 +2731,7 @@ GO
 -- dbo.user_follow : what a signed-in user follows in the Android app: water bodies (kind 1, dbo.lake) and fish
 -- (kind 2, dbo.fish). One row per account and target; at most 500 per account. Only its owner reads or changes it
 -- (sp_user_follow_set / fn_user_follow_list_json). Push alerts (later) read it to know whom to tell.
+-- sp_MergeLakes moves the water-body rows to the survivor.
 -- ============================================================================
 CREATE TABLE dbo.user_follow
     (
@@ -2743,6 +2744,25 @@ CREATE TABLE dbo.user_follow
     );
 GO
 CREATE INDEX IX_user_follow_target ON dbo.user_follow (user_follow_kind, user_follow_target);
+GO
+-- ============================================================================
+-- dbo.push_device : the phones that get push alerts (envfish-droid P2-15), one row per FCM registration token, owned by
+-- one account; at most 10 per account. Keyed by the token's SHA-256: a token can be longer than an index key and differs
+-- by letter case, which this database's collation ignores; the same token gets the same key on every node.
+-- The token lets its holder's phone be reached, so it is never logged or returned to a client.
+-- Written only by sp_push_device_set / sp_push_device_remove; sp_account_deletion_request and
+-- sp_account_deletion_complete delete the account's rows.
+-- ============================================================================
+CREATE TABLE dbo.push_device
+    (
+        push_device_hash    BINARY(32)       NOT NULL CONSTRAINT PK_push_device PRIMARY KEY,   -- HASHBYTES('SHA2_256', token)
+        push_device_userid  UNIQUEIDENTIFIER NOT NULL,   -- owner (dbo.Users.id, no FK like user_follow)
+        push_device_token   VARCHAR(4096)    NOT NULL,
+        push_device_created DATETIME2        NOT NULL CONSTRAINT DF_push_device_created DEFAULT SYSUTCDATETIME(),  -- this account first registered it
+        push_device_seen    DATETIME2        NOT NULL CONSTRAINT DF_push_device_seen DEFAULT SYSUTCDATETIME()      -- registered last
+    );
+GO
+CREATE INDEX IX_push_device_user ON dbo.push_device (push_device_userid, push_device_seen);
 GO
 -- Upgrade an existing catch_memo table in place (idempotent; no-op on a fresh build).
 IF COL_LENGTH('dbo.catch_memo', 'catch_memo_weight') IS NULL
