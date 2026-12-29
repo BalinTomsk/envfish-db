@@ -7,6 +7,15 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   `fn_lake_regulation_view_rules`. For docapi 1.72.0 `GET /api/v1/river/regulation/{guid}/all`. Tests:
   `unit_test@LakeRegulationAllJson.sql` (4). Applied to CTRL and production 2026-12-29.
 
+- 2026-12-29: **Push devices, and followers survive a lake merge (envfish-droid P2-15). Applied to production 2026-12-29.**
+  New `dbo.push_device` (FCM tokens, keyed by the token's SHA-256) with `sp_push_device_set` (a token another account had
+  moves; an 11th device replaces the account's oldest; a deleted or unknown account is refused) and
+  `sp_push_device_remove`. `sp_account_deletion_request` and `sp_account_deletion_complete` delete the account's rows.
+  Called by docapi 1.71.0, so this goes first. **Bug fixed, `sp_MergeLakes`:** it left `dbo.user_follow` on the deleted
+  row, so followers of a merged water body lost it; they now follow the survivor, once, with the earlier date. Tests:
+  `unit_test@PushDevice.sql` (8), `unit_test@AccountDeletion.sql` 8, `unit_test@LakeMerge.sql` 15-16, failing before the
+  change.
+
 - 2026-12-28: **MySQL `envdata.sp_station_weather_claim`: forecast runs share one list, oldest forecast first. Applied to
   production 2026-12-28.** Each US forecast run took its 900 stations at random and on its own, so the three daily runs
   overlapped and some stations waited longer than a forecast reaches: 388 of 7,055 US stations with fish had no current
