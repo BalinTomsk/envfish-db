@@ -1,5 +1,5 @@
 -- MySQL envdata unit tests: weather payloads (sp_weather_save), NWS station cache, provider coverage,
--- the weather due view and v_station_day. One PROCEDURE per test, own handler, own transaction, ROLLBACK.
+-- the weather due view, the shared oldest-first claim and v_station_day. One PROCEDURE per test, own handler, own transaction, ROLLBACK.
 SET NAMES utf8mb4;
 
 DELIMITER //
@@ -231,6 +231,159 @@ BEGIN
     ROLLBACK;
 END //
 
+-- a forecast of the station saved p_days_ago days ago (one weather_day row; the stamp is what counts)
+DROP PROCEDURE IF EXISTS t_forecast //
+CREATE PROCEDURE t_forecast(IN p_sid INT, IN p_days_ago INT)
+BEGIN
+    INSERT INTO weather_day (station_id, dt, provider_type, stamp)
+    VALUES (p_sid, UTC_DATE(), 5, UTC_TIMESTAMP() - INTERVAL p_days_ago DAY);
+END //
+
+-- ----------------------------------------------------------------
+-- TEST 11: a claim takes the stations without a forecast, then the oldest forecast; never one without fish
+-- ----------------------------------------------------------------
+DROP PROCEDURE IF EXISTS test_11 //
+CREATE PROCEDURE test_11()
+BEGIN
+    DECLARE v_first VARCHAR(255);
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 11 FAIL: unexpected SQL error' AS message; END;
+    START TRANSACTION;
+    CALL t_station(90001, 'C11A', 'US', 1);
+    CALL t_station(90002, 'C11B', 'US', 1);
+    CALL t_station(90003, 'C11C', 'US', 1);
+    CALL t_station(90004, 'C11D', 'US', 0);
+    CALL t_forecast(90001, 5);
+    CALL t_forecast(90002, 1);
+    CALL sp_station_weather_claim('US', 'weather-gov', 2);
+    SELECT GROUP_CONCAT(s.mli ORDER BY s.mli) INTO v_first
+      FROM weather_claim c JOIN station s ON s.station_id = c.station_id WHERE c.provider = 'weather-gov';
+    SELECT IF(v_first = 'C11A,C11C', 'TEST 11 PASS: never forecast and oldest forecast are taken first',
+       'TEST 11 FAIL: claim did not take the oldest forecasts') AS message;
+    ROLLBACK;
+END //
+
+-- ----------------------------------------------------------------
+-- TEST 12: runs share the list: a second run, any provider, gets the stations the first one did not
+-- ----------------------------------------------------------------
+DROP PROCEDURE IF EXISTS test_12 //
+CREATE PROCEDURE test_12()
+BEGIN
+    DECLARE v_first VARCHAR(255);
+    DECLARE v_second VARCHAR(255);
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 12 FAIL: unexpected SQL error' AS message; END;
+    START TRANSACTION;
+    CALL t_station(90001, 'C12A', 'US', 1);
+    CALL t_station(90002, 'C12B', 'US', 1);
+    CALL t_station(90003, 'C12C', 'US', 1);
+    CALL t_station(90004, 'C12D', 'US', 1);
+    CALL t_forecast(90001, 9);
+    CALL t_forecast(90002, 8);
+    CALL t_forecast(90003, 7);
+    CALL t_forecast(90004, 6);
+    CALL sp_station_weather_claim('US', 'weather-gov', 2);
+    CALL sp_station_weather_claim('US', 'visual-crossing', 2);
+    SELECT GROUP_CONCAT(s.mli ORDER BY s.mli) INTO v_first
+      FROM weather_claim c JOIN station s ON s.station_id = c.station_id WHERE c.provider = 'weather-gov';
+    SELECT GROUP_CONCAT(s.mli ORDER BY s.mli) INTO v_second
+      FROM weather_claim c JOIN station s ON s.station_id = c.station_id WHERE c.provider = 'visual-crossing';
+    SELECT IF(v_first = 'C12A,C12B' AND v_second = 'C12C,C12D', 'TEST 12 PASS: two runs take different stations',
+       'TEST 12 FAIL: two runs took the same stations') AS message;
+    ROLLBACK;
+END //
+
+-- ----------------------------------------------------------------
+-- TEST 13: a run that can serve every station gets every station, also right after another run (Canada)
+-- ----------------------------------------------------------------
+DROP PROCEDURE IF EXISTS test_13 //
+CREATE PROCEDURE test_13()
+BEGIN
+    DECLARE v_first VARCHAR(255);
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 13 FAIL: unexpected SQL error' AS message; END;
+    START TRANSACTION;
+    CALL t_station(90001, 'C13A', 'CA', 1);
+    CALL t_station(90002, 'C13B', 'CA', 1);
+    CALL t_station(90003, 'C13C', 'US', 1);
+    CALL sp_station_weather_claim('CA', 'open', 10);
+    UPDATE weather_claim SET provider = 'first-run';
+    CALL sp_station_weather_claim('CA', 'open', 10);
+    SELECT GROUP_CONCAT(s.mli ORDER BY s.mli) INTO v_first
+      FROM weather_claim c JOIN station s ON s.station_id = c.station_id WHERE c.provider = 'open';
+    SELECT IF(v_first = 'C13A,C13B', 'TEST 13 PASS: taken stations go last, they are not left out',
+       'TEST 13 FAIL: a run lost stations another run had taken') AS message;
+    ROLLBACK;
+END //
+
+-- ----------------------------------------------------------------
+-- TEST 14: a station the provider took without saving a forecast is offered to another provider first
+-- ----------------------------------------------------------------
+DROP PROCEDURE IF EXISTS test_14 //
+CREATE PROCEDURE test_14()
+BEGIN
+    DECLARE v_first VARCHAR(255);
+    DECLARE v_second VARCHAR(255);
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 14 FAIL: unexpected SQL error' AS message; END;
+    START TRANSACTION;
+    CALL t_station(90001, 'C14A', 'US', 1);
+    CALL t_station(90002, 'C14B', 'US', 1);
+    CALL t_forecast(90002, 1);
+    INSERT INTO weather_claim (station_id, provider, claimed)
+    VALUES (90001, 'weather-gov', UTC_TIMESTAMP() - INTERVAL 1 DAY);
+    CALL sp_station_weather_claim('US', 'weather-gov', 1);
+    SELECT GROUP_CONCAT(s.mli ORDER BY s.mli) INTO v_first
+      FROM weather_claim c JOIN station s ON s.station_id = c.station_id WHERE c.claimed > UTC_TIMESTAMP() - INTERVAL 1 HOUR AND c.provider = 'weather-gov';
+    CALL sp_station_weather_claim('US', 'visual-crossing', 1);
+    SELECT GROUP_CONCAT(s.mli ORDER BY s.mli) INTO v_second
+      FROM weather_claim c JOIN station s ON s.station_id = c.station_id WHERE c.provider = 'visual-crossing';
+    SELECT IF(v_first = 'C14B' AND v_second = 'C14A', 'TEST 14 PASS: a station without an answer goes to another provider',
+       'TEST 14 FAIL: a provider kept a station it cannot serve') AS message;
+    ROLLBACK;
+END //
+
+-- ----------------------------------------------------------------
+-- TEST 15: the same provider tries such a station again after 3 days, so it is never lost with one provider left
+-- ----------------------------------------------------------------
+DROP PROCEDURE IF EXISTS test_15 //
+CREATE PROCEDURE test_15()
+BEGIN
+    DECLARE v_first VARCHAR(255);
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 15 FAIL: unexpected SQL error' AS message; END;
+    START TRANSACTION;
+    CALL t_station(90001, 'C15A', 'US', 1);
+    CALL t_station(90002, 'C15B', 'US', 1);
+    CALL t_forecast(90002, 1);
+    INSERT INTO weather_claim (station_id, provider, claimed)
+    VALUES (90001, 'weather-gov', UTC_TIMESTAMP() - INTERVAL 73 HOUR);
+    CALL sp_station_weather_claim('US', 'weather-gov', 1);
+    SELECT GROUP_CONCAT(s.mli ORDER BY s.mli) INTO v_first
+      FROM weather_claim c JOIN station s ON s.station_id = c.station_id WHERE c.claimed > UTC_TIMESTAMP() - INTERVAL 1 HOUR AND c.provider = 'weather-gov';
+    SELECT IF(v_first = 'C15A', 'TEST 15 PASS: a provider tries an unanswered station again',
+       'TEST 15 FAIL: an unanswered station was never tried again') AS message;
+    ROLLBACK;
+END //
+
+-- ----------------------------------------------------------------
+-- TEST 16: a station the provider did serve is not held back from it on the next day
+-- ----------------------------------------------------------------
+DROP PROCEDURE IF EXISTS test_16 //
+CREATE PROCEDURE test_16()
+BEGIN
+    DECLARE v_first VARCHAR(255);
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; SELECT 'TEST 16 FAIL: unexpected SQL error' AS message; END;
+    START TRANSACTION;
+    CALL t_station(90001, 'C16A', 'US', 1);
+    CALL t_station(90002, 'C16B', 'US', 1);
+    CALL t_forecast(90001, 2);
+    CALL t_forecast(90002, 1);
+    INSERT INTO weather_claim (station_id, provider, claimed)
+    VALUES (90001, 'weather-gov', UTC_TIMESTAMP() - INTERVAL 49 HOUR);
+    CALL sp_station_weather_claim('US', 'weather-gov', 1);
+    SELECT GROUP_CONCAT(s.mli ORDER BY s.mli) INTO v_first
+      FROM weather_claim c JOIN station s ON s.station_id = c.station_id WHERE c.claimed > UTC_TIMESTAMP() - INTERVAL 1 HOUR AND c.provider = 'weather-gov';
+    SELECT IF(v_first = 'C16A', 'TEST 16 PASS: a served station comes back in its turn',
+       'TEST 16 FAIL: a served station was held back') AS message;
+    ROLLBACK;
+END //
+
 DELIMITER ;
 
 CALL test_01();
@@ -243,6 +396,12 @@ CALL test_07();
 CALL test_08();
 CALL test_09();
 CALL test_10();
+CALL test_11();
+CALL test_12();
+CALL test_13();
+CALL test_14();
+CALL test_15();
+CALL test_16();
 
 DROP PROCEDURE IF EXISTS test_01;
 DROP PROCEDURE IF EXISTS test_02;
@@ -254,4 +413,11 @@ DROP PROCEDURE IF EXISTS test_07;
 DROP PROCEDURE IF EXISTS test_08;
 DROP PROCEDURE IF EXISTS test_09;
 DROP PROCEDURE IF EXISTS test_10;
+DROP PROCEDURE IF EXISTS test_11;
+DROP PROCEDURE IF EXISTS test_12;
+DROP PROCEDURE IF EXISTS test_13;
+DROP PROCEDURE IF EXISTS test_14;
+DROP PROCEDURE IF EXISTS test_15;
+DROP PROCEDURE IF EXISTS test_16;
+DROP PROCEDURE IF EXISTS t_forecast;
 DROP PROCEDURE IF EXISTS t_station;
