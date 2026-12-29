@@ -2948,7 +2948,8 @@ GO
 -- lake_comment : comments on a water body (envfish-droid P4-02, water-body page "Comments"). Same shape and rules as
 -- catch_memo_comment, but hanging off dbo.lake instead of a catch log: any signed-in account posts (at most 50 a UTC
 -- day), its author or an admin deletes. Soft delete: a deleted comment keeps its row and text and is left out of the
--- list. Written only by sp_lake_comment_add / sp_lake_comment_delete, read only by fn_lake_comment_list_json.
+-- list for 30 days, then sp_lake_comment_purge removes the row. Written by sp_lake_comment_add / sp_lake_comment_delete
+-- (and sp_content_report_decide), listed by fn_lake_comment_list_json, shown to admins by fn_content_report_queue.
 -- sp_MergeLakes moves the rows to the survivor; deleting the water body deletes them (FK cascade).
 CREATE TABLE dbo.lake_comment
     (
@@ -2959,6 +2960,7 @@ CREATE TABLE dbo.lake_comment
         lake_comment_text    NVARCHAR(2000)   NOT NULL,
         lake_comment_created DATETIME2        NOT NULL CONSTRAINT DF_lake_comment_created DEFAULT SYSUTCDATETIME(),
         lake_comment_deleted BIT              NOT NULL CONSTRAINT DF_lake_comment_deleted DEFAULT 0,
+        lake_comment_deleted_utc DATETIME2    NULL,       -- when it was deleted; starts the 30 days before the purge
         CONSTRAINT FK_lake_comment_lake FOREIGN KEY (lake_comment_lakeid)
             REFERENCES dbo.lake (lake_id) ON DELETE CASCADE
     );

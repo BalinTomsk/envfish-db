@@ -23,6 +23,13 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   original `TFishEditor` save does (caller: aspcore `NativeFishHabitatCommands`). Test: `unit_test@FishHabitat.sql` 10,
   failing before the fix. Applied to production 2026-12-26 (the whole procedure, which was not there before).
 
+- 2026-12-24: **Deleted water-body comments are removed after 30 days (envfish-droid P4-05). Not applied to production.**
+  New column `lake_comment.lake_comment_deleted_utc`, set by `sp_lake_comment_delete` and by `sp_content_report_decide`,
+  which keeps an earlier time. New `sp_lake_comment_purge(@olderThanDays = 30, @deleted OUTPUT)`: a deleted comment without
+  a time starts its days now, older ones are deleted, and waiting reports of a comment that is gone are closed (status 1,
+  `decided_by` NULL). Called by docapi 1.70.0 `DeletedCommentPurger`, so this goes first. Test:
+  `unit_test@LakeCommentPurge.sql` (6, failing before the change).
+
 - 2026-12-16: **Account deletion requests and content reports (envfish-droid P4-04). Not applied to production.**
   New `dbo.account_deletion` with `sp_account_deletion_request` (disables the account at once and queues it) and
   `sp_account_deletion_complete` (admin only, within 30 days: private data erased, shared catches and live comments kept,
