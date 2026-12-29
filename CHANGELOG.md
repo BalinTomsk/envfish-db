@@ -2,7 +2,7 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
-- 2026-12-29: **Push devices, and followers survive a lake merge (envfish-droid P2-15). Not applied to production.**
+- 2026-12-29: **Push devices, and followers survive a lake merge (envfish-droid P2-15). Applied to production 2026-12-29.**
   New `dbo.push_device` (FCM tokens, keyed by the token's SHA-256) with `sp_push_device_set` (a token another account had
   moves; an 11th device replaces the account's oldest; a deleted or unknown account is refused) and
   `sp_push_device_remove`. `sp_account_deletion_request` and `sp_account_deletion_complete` delete the account's rows.
