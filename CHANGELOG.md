@@ -2,6 +2,11 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-29: **`dbo.fn_lake_regulation_all_json`: every rule that applies to a water body, in the app's row format.** The
+  rows of `fn_lake_regulation_json` plus `level` (1 water body, 2 zone, 3 province / state, 4 country); which rules apply is
+  `fn_lake_regulation_view_rules`. For docapi 1.72.0 `GET /api/v1/river/regulation/{guid}/all`. Tests:
+  `unit_test@LakeRegulationAllJson.sql` (4). Applied to CTRL and production 2026-12-29.
+
 - 2026-12-28: **MySQL `envdata.sp_station_weather_claim`: forecast runs share one list, oldest forecast first. Applied to
   production 2026-12-28.** Each US forecast run took its 900 stations at random and on its own, so the three daily runs
   overlapped and some stations waited longer than a forecast reaches: 388 of 7,055 US stations with fish had no current

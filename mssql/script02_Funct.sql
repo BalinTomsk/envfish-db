@@ -7739,6 +7739,73 @@ AS RETURN
                 OR (r.zone_id IS NULL AND r.state IS NULL AND r.country=(SELECT country FROM st))))
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
+-- fn_lake_regulation_all_json : every rule that applies to a water body, in the row format of fn_lake_regulation_json
+--   (same fields, same names) plus level: 1 the water body's own rule, 2 its zone's, 3 its province / state's, 4 its
+--   country's. Which rules apply is dbo.fn_lake_regulation_view_rules, as on the public Regulations tab: zone, province
+--   and country rules about a species only when that species is on the water body (lake_fish).
+--   Newest year first, then the closest level. All years are returned. NULL when the water body is not in dbo.lake.
+-- Called by: docapi GET /api/v1/river/regulation/{guid}/all (JdbcRegulationQueryRepository.allForLake).
+--     SELECT dbo.fn_lake_regulation_all_json('a55caadf-2892-e811-9104-00155d007b12');
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_regulation_all_json' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_lake_regulation_all_json
+GO
+CREATE FUNCTION dbo.fn_lake_regulation_all_json( @lake_id uniqueidentifier )
+RETURNS NVARCHAR(MAX)
+AS
+BEGIN
+    -- The matching rules first: joining dbo.regulations straight to the view function is several times slower.
+    DECLARE @rules TABLE (id int NOT NULL PRIMARY KEY, reg_level tinyint NOT NULL);
+    INSERT INTO @rules (id, reg_level) SELECT id, reg_level FROM dbo.fn_lake_regulation_view_rules(@lake_id);
+
+    RETURN
+    (
+        SELECT TOP 1
+            CONVERT(varchar(36), l.lake_id) AS guid,
+            l.lake_name                     AS lakeName,
+            JSON_QUERY(ISNULL((
+                SELECT
+                    v.reg_level                                     AS [level],
+                    CONVERT(varchar(36), r.regulations_id)          AS id,
+                    r.regulations_part                              AS part,
+                    r.resident_type                                 AS residentType,
+                    r.country                                       AS country,
+                    r.state                                         AS state,
+                    r.zone_id                                       AS zoneId,
+                    CONVERT(varchar(36), r.fish_id)                 AS fishId,
+                    CONVERT(varchar(36), r.chain)                   AS chain,
+                    r.reg_year                                      AS regYear,
+                    CONVERT(varchar(10), r.regulations_date_start, 23) AS dateStart,
+                    r.regulations_start                             AS startText,
+                    CONVERT(varchar(10), r.regulations_date_end, 23)   AS dateEnd,
+                    r.regulations_end                               AS endText,
+                    r.regulations_sport                             AS sport,
+                    r.regulations_sport_text                        AS sportText,
+                    r.regulations_consr                             AS consr,
+                    r.regulations_consr_text                        AS consrText,
+                    r.possession_sport                              AS possessionSport,
+                    r.possession_consr                              AS possessionConsr,
+                    r.min_length_cm                                 AS minLengthCm,
+                    r.slot_min_cm                                   AS slotMinCm,
+                    r.slot_max_cm                                   AS slotMaxCm,
+                    r.slot_over_limit                               AS slotOverLimit,
+                    r.method_flags                                  AS methodFlags,
+                    r.day_flags                                     AS dayFlags,
+                    r.regulations_code                              AS code,
+                    r.regulations_link                              AS link,
+                    r.regulations_text                              AS ruleText,
+                    CONVERT(varchar(19), r.regulations_stamp, 126)  AS stamp
+                FROM @rules v
+                JOIN dbo.regulations r ON r.id = v.id
+                ORDER BY r.reg_year DESC, v.reg_level, r.regulations_part, r.id
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            ), N'[]')) AS regulations
+        FROM dbo.lake l
+        WHERE l.lake_id = @lake_id
+        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES
+    );
+END
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_regulations_viewer_json' AND xtype = 'FN')
     DROP FUNCTION dbo.fn_lake_regulations_viewer_json
 GO
