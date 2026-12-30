@@ -3997,7 +3997,7 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_account_deletion_reques
 GO
 -- sp_account_deletion_request : the owner of account @userid asks for it to be deleted. The account is disabled at once
 -- (soft-deleted, its external sign-ins, e-mail change links, API / MCP keys and push devices removed) and queued in
--- dbo.account_deletion for an admin. No content is erased here. Asking again is harmless.
+-- dbo.account_deletion for an admin. No content is erased here. Asking again is harmless, also at the same instant.
 --   @result  1 queued (now or before), -2 an admin account (it must drop its admin rights first),
 --            -3 no such live account and no request waiting
 -- Called by: docapi AccountDeletionController POST /api/v1/account/deletion (envfish-droid Me > Settings > Account),
@@ -4010,24 +4010,29 @@ AS
 BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
-    IF EXISTS (SELECT 1 FROM dbo.account_deletion
+    BEGIN TRANSACTION;
+    -- the same request running in parallel waits here, and then finds this one queued. account_deletion is locked before
+    -- Users, as in sp_account_deletion_complete: the other order deadlocks with it
+    IF EXISTS (SELECT 1 FROM dbo.account_deletion WITH (UPDLOCK, HOLDLOCK)
                 WHERE account_deletion_userid = @userid AND account_deletion_completed IS NULL)
     BEGIN
+        COMMIT TRANSACTION;
         SET @result = 1;
         RETURN;
     END;
     DECLARE @access INT = (SELECT access FROM dbo.Users WHERE id = @userid AND deleted = 0);
     IF @access IS NULL
     BEGIN
+        COMMIT TRANSACTION;
         SET @result = -3;
         RETURN;
     END;
     IF @access = 255
     BEGIN
+        COMMIT TRANSACTION;
         SET @result = -2;
         RETURN;
     END;
-    BEGIN TRANSACTION;
     INSERT INTO dbo.account_deletion (account_deletion_userid, account_deletion_source) VALUES (@userid, @source);
     UPDATE dbo.Users SET deleted = 1, deletedUtc = SYSUTCDATETIME() WHERE id = @userid;
     DELETE FROM dbo.UserExternalLogin WHERE userId = @userid;
