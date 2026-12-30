@@ -11,6 +11,10 @@ GO
   TEST 4 - only an admin decides; removing a comment hides it and empties the queue
   TEST 5 - dismissing keeps the comment; a later report queues it again
   TEST 6 - removing a shared catch makes it private, and its owner cannot share it again
+  TEST 7 - an angler is reported from a comment or a catch: one queue row per account, with the posts and the counts
+  TEST 8 - reporting oneself, a deleted account or the author of a hidden post is refused; the daily cap is shared
+  TEST 9 - deciding a reported angler closes the reports and changes none of the account's posts
+  TEST 10 - a control character in a reason or a comment does not break the queue
 */
 
 BEGIN TRAN CR_Test1
@@ -170,5 +174,130 @@ IF @Err IS NOT NULL OR ISNULL(@Before,1) <> 0 OR ISNULL(@R1,0) <> 1 OR ISNULL(@O
    RAISERROR ('TEST 6 FAIL: remove catch %s', 16, -1, @Err)
 ELSE
     print 'TEST 6 PASS: a removed catch is private and cannot be shared again'
+ROLLBACK TRAN
+GO
+
+BEGIN TRAN CR_Test7
+DECLARE @R1 int, @R2 int, @R3 int, @Again int, @Rows int, @Reports int, @Comments int, @Shared int, @Body nvarchar(max), @Reasons nvarchar(max), @Who nvarchar(64), @Id uniqueidentifier, @ItemRows int, @Err nvarchar(2048);
+BEGIN TRY  SET NOCOUNT ON;
+DECLARE @L uniqueidentifier = NEWID(), @C uniqueidentifier = NEWID(), @M uniqueidentifier = NEWID(), @U uniqueidentifier = NEWID(), @P1 uniqueidentifier = NEWID(), @P2 uniqueidentifier = NEWID(), @A uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@L, 1, N'UT Report Lake 7');
+INSERT INTO dbo.Users (id, userName, psw, firstName, lastName, email, question, answer, authType, deleted, access, userType)
+VALUES (@U, 'cr_author7', 0x00000000000000000000000000000000, N'F', N'L', 'cr7@test', N'q', 0x00000000000000000000000000000000, N'Local', 0, 0, 1)
+     , (@A, 'cr_admin7', 0x00000000000000000000000000000000, N'F', N'L', 'cr7a@test', N'q', 0x00000000000000000000000000000000, N'Local', 0, 255, 47);
+INSERT INTO dbo.lake_comment (lake_comment_id, lake_comment_lakeid, lake_comment_userid, lake_comment_text) VALUES (@C, @L, @U, N'you are all idiots');
+INSERT INTO dbo.catch_memo (catch_memo_id, catch_memo_lake_id, catch_memo_userid, catch_memo_private, catch_memo_catch_date, catch_memo_species, catch_memo_title)
+VALUES (@M, @L, @U, 0, SYSUTCDATETIME(), N'Pike', N'Rude title'), (NEWID(), @L, @U, 1, SYSUTCDATETIME(), N'Perch', NULL);
+EXEC dbo.sp_content_report_add @kind=1, @target=@C, @userid=@P1, @reason=N'insults', @author=1, @result=@R1 OUTPUT;
+EXEC dbo.sp_content_report_add @kind=2, @target=@M, @userid=@P1, @reason=N'again', @author=1, @result=@Again OUTPUT;
+WAITFOR DELAY '00:00:00.020';
+EXEC dbo.sp_content_report_add @kind=2, @target=@M, @userid=@P2, @reason=N'rude', @author=1, @result=@R2 OUTPUT;
+EXEC dbo.sp_content_report_add @kind=1, @target=@C, @userid=@P1, @reason=NULL, @result=@R3 OUTPUT;
+SELECT @Rows = COUNT(*), @Reports = MAX(reports), @Comments = MAX(comments), @Shared = MAX(sharedCatches), @Body = MAX(body), @Reasons = MAX(reasons), @Who = MAX(author)
+  FROM dbo.fn_content_report_queue() WHERE kind = 3 AND target = @U;
+SELECT @Id = authorId FROM dbo.fn_content_report_queue() WHERE kind = 3 AND target = @U;
+SELECT @ItemRows = COUNT(*) FROM dbo.fn_content_report_queue() WHERE kind = 1 AND target = @C AND comments IS NULL;
+IF @Id <> @U SET @Who = N'wrong id';
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE();
+END CATCH
+IF @Err IS NOT NULL OR ISNULL(@R1,0) <> 1 OR ISNULL(@R2,0) <> 1 OR ISNULL(@R3,0) <> 1 OR ISNULL(@Again,0) <> 1 OR @Rows <> 1 OR @Reports <> 2 OR ISNULL(@Comments,0) <> 1
+   OR ISNULL(@Shared,0) <> 1 OR ISNULL(@Body,N'') <> N'Comment: you are all idiots' + NCHAR(10) + N'Catch log: Pike | Rude title'
+   OR ISNULL(@Reasons,N'') <> N'insults; rude' OR ISNULL(@Who,N'') <> N'cr_author7' OR @ItemRows <> 1
+   RAISERROR ('TEST 7 FAIL: report an angler %s', 16, -1, @Err)
+ELSE
+    print 'TEST 7 PASS: an angler is queued once, with the reported posts'
+ROLLBACK TRAN
+GO
+
+BEGIN TRAN CR_Test8
+DECLARE @Own int, @Priv int, @Gone int, @Item int, @Over int, @Rows int, @Err nvarchar(2048);
+BEGIN TRY  SET NOCOUNT ON;
+DECLARE @L uniqueidentifier = NEWID(), @C uniqueidentifier = NEWID(), @M uniqueidentifier = NEWID(), @U uniqueidentifier = NEWID(), @P1 uniqueidentifier = NEWID(), @P2 uniqueidentifier = NEWID(), @A uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@L, 1, N'UT Report Lake 8');
+INSERT INTO dbo.Users (id, userName, psw, firstName, lastName, email, question, answer, authType, deleted, access, userType)
+VALUES (@U, 'cr_author8', 0x00000000000000000000000000000000, N'F', N'L', 'cr8@test', N'q', 0x00000000000000000000000000000000, N'Local', 0, 0, 1)
+     , (@A, 'cr_admin8', 0x00000000000000000000000000000000, N'F', N'L', 'cr8a@test', N'q', 0x00000000000000000000000000000000, N'Local', 0, 255, 47);
+INSERT INTO dbo.lake_comment (lake_comment_id, lake_comment_lakeid, lake_comment_userid, lake_comment_text) VALUES (@C, @L, @U, N'you are all idiots');
+INSERT INTO dbo.catch_memo (catch_memo_id, catch_memo_lake_id, catch_memo_userid, catch_memo_private, catch_memo_catch_date, catch_memo_species, catch_memo_title)
+VALUES (@M, @L, @U, 0, SYSUTCDATETIME(), N'Pike', N'Rude title'), (NEWID(), @L, @U, 1, SYSUTCDATETIME(), N'Perch', NULL);
+EXEC dbo.sp_content_report_add @kind=1, @target=@C, @userid=@U, @reason=NULL, @author=1, @result=@Own OUTPUT;
+UPDATE dbo.catch_memo SET catch_memo_private = 1 WHERE catch_memo_id = @M;
+EXEC dbo.sp_content_report_add @kind=2, @target=@M, @userid=@P1, @reason=NULL, @author=1, @result=@Priv OUTPUT;
+INSERT INTO dbo.content_report (content_report_id, content_report_kind, content_report_target, content_report_userid)
+SELECT TOP (20) NEWID(), 1, NEWID(), @P2 FROM sys.all_objects;
+EXEC dbo.sp_content_report_add @kind=1, @target=@C, @userid=@P2, @reason=NULL, @author=1, @result=@Over OUTPUT;
+UPDATE dbo.Users SET deleted = 1 WHERE id = @U;
+EXEC dbo.sp_content_report_add @kind=1, @target=@C, @userid=@P1, @reason=NULL, @author=1, @result=@Gone OUTPUT;
+SELECT @Rows = COUNT(*) FROM dbo.content_report WHERE content_report_kind = 3 AND content_report_target = @U;
+EXEC dbo.sp_content_report_add @kind=1, @target=@C, @userid=@P1, @reason=NULL, @result=@Item OUTPUT;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE();
+END CATCH
+IF @Err IS NOT NULL OR ISNULL(@Own,0) <> -4 OR ISNULL(@Priv,0) <> -3 OR ISNULL(@Over,0) <> -1 OR ISNULL(@Gone,0) <> -3 OR @Rows <> 0 OR ISNULL(@Item,0) <> 1
+   RAISERROR ('TEST 8 FAIL: angler refusals %s', 16, -1, @Err)
+ELSE
+    print 'TEST 8 PASS: own, deleted and hidden authors cannot be reported'
+ROLLBACK TRAN
+GO
+
+BEGIN TRAN CR_Test9
+DECLARE @R1 int, @NotAdmin int, @Ok int, @Queued int, @Status int, @Live int, @R2 int, @Kept int, @Err nvarchar(2048);
+BEGIN TRY  SET NOCOUNT ON;
+DECLARE @L uniqueidentifier = NEWID(), @C uniqueidentifier = NEWID(), @M uniqueidentifier = NEWID(), @U uniqueidentifier = NEWID(), @P1 uniqueidentifier = NEWID(), @P2 uniqueidentifier = NEWID(), @A uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@L, 1, N'UT Report Lake 9');
+INSERT INTO dbo.Users (id, userName, psw, firstName, lastName, email, question, answer, authType, deleted, access, userType)
+VALUES (@U, 'cr_author9', 0x00000000000000000000000000000000, N'F', N'L', 'cr9@test', N'q', 0x00000000000000000000000000000000, N'Local', 0, 0, 1)
+     , (@A, 'cr_admin9', 0x00000000000000000000000000000000, N'F', N'L', 'cr9a@test', N'q', 0x00000000000000000000000000000000, N'Local', 0, 255, 47);
+INSERT INTO dbo.lake_comment (lake_comment_id, lake_comment_lakeid, lake_comment_userid, lake_comment_text) VALUES (@C, @L, @U, N'you are all idiots');
+INSERT INTO dbo.catch_memo (catch_memo_id, catch_memo_lake_id, catch_memo_userid, catch_memo_private, catch_memo_catch_date, catch_memo_species, catch_memo_title)
+VALUES (@M, @L, @U, 0, SYSUTCDATETIME(), N'Pike', N'Rude title'), (NEWID(), @L, @U, 1, SYSUTCDATETIME(), N'Perch', NULL);
+EXEC dbo.sp_content_report_add @kind=2, @target=@M, @userid=@P1, @reason=NULL, @author=1, @result=@R1 OUTPUT;
+EXEC dbo.sp_content_report_decide @actor=@U, @kind=3, @target=@U, @remove=1, @result=@NotAdmin OUTPUT;
+EXEC dbo.sp_content_report_decide @actor=@A, @kind=3, @target=@U, @remove=1, @result=@Ok OUTPUT;
+SELECT @Queued = COUNT(*) FROM dbo.fn_content_report_queue() WHERE target = @U;
+SELECT @Status = MAX(content_report_status) FROM dbo.content_report WHERE content_report_target = @U;
+EXEC dbo.sp_content_report_add @kind=1, @target=@C, @userid=@P1, @reason=NULL, @author=1, @result=@R2 OUTPUT;
+EXEC dbo.sp_content_report_decide @actor=@A, @kind=3, @target=@U, @remove=0, @result=@Kept OUTPUT;
+SELECT @Live = (SELECT COUNT(*) FROM dbo.lake_comment WHERE lake_comment_id = @C AND lake_comment_deleted = 0)
+             + (SELECT COUNT(*) FROM dbo.catch_memo WHERE catch_memo_id = @M AND catch_memo_private = 0)
+             + (SELECT COUNT(*) FROM dbo.Users WHERE id = @U AND deleted = 0);
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE();
+END CATCH
+IF @Err IS NOT NULL OR ISNULL(@R1,0) <> 1 OR ISNULL(@NotAdmin,0) <> -1 OR ISNULL(@Ok,0) <> 1 OR @Queued <> 0 OR @Status <> 1 OR ISNULL(@R2,0) <> 1 OR ISNULL(@Kept,0) <> 1 OR @Live <> 3
+   RAISERROR ('TEST 9 FAIL: decide an angler %s', 16, -1, @Err)
+ELSE
+    print 'TEST 9 PASS: deciding an angler closes the reports, posts stay'
+ROLLBACK TRAN
+GO
+
+BEGIN TRAN CR_Test10
+DECLARE @R1 int, @R2 int, @Rows int, @Len int, @Err nvarchar(2048);
+BEGIN TRY  SET NOCOUNT ON;
+DECLARE @L uniqueidentifier = NEWID(), @C uniqueidentifier = NEWID(), @M uniqueidentifier = NEWID(), @U uniqueidentifier = NEWID(), @P1 uniqueidentifier = NEWID(), @P2 uniqueidentifier = NEWID(), @A uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@L, 1, N'UT Report Lake 10');
+INSERT INTO dbo.Users (id, userName, psw, firstName, lastName, email, question, answer, authType, deleted, access, userType)
+VALUES (@U, 'cr_author10', 0x00000000000000000000000000000000, N'F', N'L', 'cr10@test', N'q', 0x00000000000000000000000000000000, N'Local', 0, 0, 1)
+     , (@A, 'cr_admin10', 0x00000000000000000000000000000000, N'F', N'L', 'cr10a@test', N'q', 0x00000000000000000000000000000000, N'Local', 0, 255, 47);
+INSERT INTO dbo.lake_comment (lake_comment_id, lake_comment_lakeid, lake_comment_userid, lake_comment_text) VALUES (@C, @L, @U, N'you are all idiots');
+INSERT INTO dbo.catch_memo (catch_memo_id, catch_memo_lake_id, catch_memo_userid, catch_memo_private, catch_memo_catch_date, catch_memo_species, catch_memo_title)
+VALUES (@M, @L, @U, 0, SYSUTCDATETIME(), N'Pike', N'Rude title'), (NEWID(), @L, @U, 1, SYSUTCDATETIME(), N'Perch', NULL);
+UPDATE dbo.lake_comment SET lake_comment_text = N'bad' + NCHAR(1) + N'text' WHERE lake_comment_id = @C;
+DECLARE @Why nvarchar(20) = N'odd' + NCHAR(2) + N'reason';
+EXEC dbo.sp_content_report_add @kind=1, @target=@C, @userid=@P1, @reason=@Why, @result=@R1 OUTPUT;
+EXEC dbo.sp_content_report_add @kind=1, @target=@C, @userid=@P1, @reason=@Why, @author=1, @result=@R2 OUTPUT;
+SELECT @Rows = COUNT(*), @Len = MIN(LEN(reasons)) + MIN(LEN(body)) FROM dbo.fn_content_report_queue() WHERE target IN (@C, @U);
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE();
+END CATCH
+IF @Err IS NOT NULL OR ISNULL(@R1,0) <> 1 OR ISNULL(@R2,0) <> 1 OR @Rows <> 2 OR ISNULL(@Len,0) < 18
+   RAISERROR ('TEST 10 FAIL: control characters %s', 16, -1, @Err)
+ELSE
+    print 'TEST 10 PASS: a control character does not break the queue'
 ROLLBACK TRAN
 GO

@@ -2,6 +2,14 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-30: **An angler can be reported, not only one item (envfish-droid P4-07). Applied to production 2026-12-30.**
+  `sp_content_report_add` takes `@author BIT = 0`; with 1 it queues the author of the named comment or catch log as kind 3
+  (target = `Users.id`, the item in the new column `content_report.content_report_item`). `fn_content_report_queue` shows
+  one row per account with the reported posts and the new columns `comments` and `sharedCatches`;
+  `sp_content_report_decide` only closes such reports. Existing callers are unaffected. Fixed on the way: a control
+  character in a reason made `fn_content_report_queue` fail for every report (FOR XML), now STRING_AGG. Goes before docapi
+  1.75.0 and the website panel. Tests: `unit_test@ContentReport.sql` 7-10.
+
 - 2026-12-30: **Bug fixed, `sp_account_deletion_request`: the same request sent twice at the same instant. Applied to
   production 2026-12-30 (UTC).** The second call answered -3 (no such live account), or failed with a duplicate key (2627), although the
   deletion was queued. It now waits for the first one and answers 1. Parameters and results are unchanged. Tests:
