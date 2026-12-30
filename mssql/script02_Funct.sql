@@ -4817,6 +4817,7 @@ GO
 --    @viewer_id NULL  => guest (coordinates are returned as NULL).
 --    Private memos are returned only to their author and to admins.
 --    can_edit reflects author + 60-day lock (admins always 1).
+--    catch_memo_user_name is NULL when the account's user name is an e-mail address (sign-up without a display name).
 --    catch_memo_angler: who caught it when not the author (set by docapi's MCP add_catch_log).
 --    Called by: FishTracker wfRiverViewFishing.aspx.cs (Catch Log cards), aspcore WaterRepository.
 CREATE OR ALTER FUNCTION dbo.fn_catch_memo_list
@@ -4858,7 +4859,7 @@ RETURN
         m.catch_memo_water_temp,
         m.catch_memo_created,
         m.catch_memo_updated,
-        u.userName AS catch_memo_user_name,
+        CASE WHEN u.userName LIKE '%@%' THEN NULL ELSE u.userName END AS catch_memo_user_name,
         (SELECT COUNT(*)        FROM dbo.catch_memo_photo p WHERE p.catch_memo_photo_memoid = m.catch_memo_id) AS photo_count,
         CAST(CASE
             WHEN @is_admin = 1 THEN 1
@@ -5520,7 +5521,7 @@ IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_catch_memo_comment_list' AN
 GO
 -- fn_catch_memo_comment_list : the discussion thread for one memo (oldest-first is applied by the
 -- caller's ORDER BY). Returns each comment with its author's display name. Visible to everyone,
--- including guests -- posting is gated, reading is not.
+-- including guests -- posting is gated, reading is not. The name is NULL when it is an e-mail address.
 CREATE OR ALTER FUNCTION dbo.fn_catch_memo_comment_list (@memo_id UNIQUEIDENTIFIER)
 RETURNS TABLE
 AS
@@ -5533,7 +5534,7 @@ RETURN
         c.catch_memo_comment_text,
         c.catch_memo_comment_created,
         c.catch_memo_comment_deleted,
-        u.userName AS catch_memo_comment_user_name
+        CASE WHEN u.userName LIKE '%@%' THEN NULL ELSE u.userName END AS catch_memo_comment_user_name
     FROM dbo.catch_memo_comment c
     LEFT JOIN dbo.Users u ON u.id = c.catch_memo_comment_userid
     WHERE c.catch_memo_comment_memoid = @memo_id

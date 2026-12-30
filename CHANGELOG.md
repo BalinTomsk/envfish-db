@@ -2,6 +2,12 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-30: **The catch log never hands out a user name that is an e-mail address (envfish-droid P4-07). Applied to
+  production 2026-12-30.** An account created without a display name gets its e-mail address as `Users.userName`;
+  `fn_catch_memo_list` and `fn_catch_memo_comment_list` returned it, and the website's Fishing page shows it to guests.
+  Both now return NULL for such a name (the page says "Angler"), as `fn_lake_comment_list_json` and docapi's catch list
+  already did. Production had no such account on 2026-12-30. Test: `unit_test@LakeFishingViewerJson.sql` 6.
+
 - 2026-12-30: **An angler can be reported, not only one item (envfish-droid P4-07). Applied to production 2026-12-30.**
   `sp_content_report_add` takes `@author BIT = 0`; with 1 it queues the author of the named comment or catch log as kind 3
   (target = `Users.id`, the item in the new column `content_report.content_report_item`). `fn_content_report_queue` shows
