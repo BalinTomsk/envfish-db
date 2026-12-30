@@ -2730,7 +2730,7 @@ GO
 -- ============================================================================
 -- dbo.user_follow : what a signed-in user follows in the Android app: water bodies (kind 1, dbo.lake) and fish
 -- (kind 2, dbo.fish). One row per account and target; at most 500 per account. Only its owner reads or changes it
--- (sp_user_follow_set / fn_user_follow_list_json). Push alerts (later) read it to know whom to tell.
+-- (sp_user_follow_set / fn_user_follow_list_json). Push alerts read it to know whom to tell (sp_push_delivery_claim).
 -- sp_MergeLakes moves the water-body rows to the survivor.
 -- ============================================================================
 CREATE TABLE dbo.user_follow
@@ -2763,6 +2763,24 @@ CREATE TABLE dbo.push_device
     );
 GO
 CREATE INDEX IX_push_device_user ON dbo.push_device (push_device_userid, push_device_seen);
+GO
+-- ============================================================================
+-- dbo.push_delivery : which news alerts were sent to whom (envfish-droid P2-16), one row per story and account. The row
+-- is written before the alert is sent, so no story is sent to an account twice. Written only by sp_push_delivery_claim
+-- (which also deletes rows older than 30 days) and sp_push_delivery_result; sp_account_deletion_complete deletes the
+-- account's rows.
+-- ============================================================================
+CREATE TABLE dbo.push_delivery
+    (
+        push_delivery_news    UNIQUEIDENTIFIER NOT NULL,   -- the story (MySQL news.news_id)
+        push_delivery_userid  UNIQUEIDENTIFIER NOT NULL,   -- dbo.Users.id, no FK like push_device
+        push_delivery_created DATETIME2        NOT NULL CONSTRAINT DF_push_delivery_created DEFAULT SYSUTCDATETIME(),  -- first claimed; the daily limit counts it
+        push_delivery_claimed DATETIME2        NOT NULL CONSTRAINT DF_push_delivery_claimed DEFAULT SYSUTCDATETIME(),  -- last claimed
+        push_delivery_tries   TINYINT          NOT NULL CONSTRAINT DF_push_delivery_tries DEFAULT 1,
+        push_delivery_state   TINYINT          NOT NULL CONSTRAINT DF_push_delivery_state DEFAULT 0,   -- 0 claimed, 1 sent, 2 closed: no phone can get it
+        CONSTRAINT PK_push_delivery PRIMARY KEY (push_delivery_userid, push_delivery_news),
+        CONSTRAINT CK_push_delivery_state CHECK (push_delivery_state IN (0, 1, 2))
+    );
 GO
 -- Upgrade an existing catch_memo table in place (idempotent; no-op on a fresh build).
 IF COL_LENGTH('dbo.catch_memo', 'catch_memo_weight') IS NULL

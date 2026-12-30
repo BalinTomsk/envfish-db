@@ -5181,6 +5181,21 @@ END
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
 -----------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_push_device_any' AND xtype = 'FN')
+    DROP FUNCTION dbo.fn_push_device_any
+GO
+-- fn_push_device_any : 1 when at least one phone gets push alerts, else 0. The news sweep asks this first and reads no
+-- news while it is 0.
+-- Called by: docapi PushDeliveryRepository (PushNotifier, every 5 minutes).
+CREATE OR ALTER FUNCTION dbo.fn_push_device_any ()
+RETURNS BIT
+AS
+BEGIN
+    RETURN CASE WHEN EXISTS (SELECT 1 FROM dbo.push_device) THEN 1 ELSE 0 END;
+END
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_lake_comment_list_json' AND xtype = 'FN')
     DROP FUNCTION dbo.fn_lake_comment_list_json
 GO

@@ -2,6 +2,12 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-29: **News alerts: whom to tell, and what was sent (envfish-droid P2-16). Not applied to production.** New
+  `dbo.push_delivery` (one row per story and account), `sp_push_delivery_claim`, `sp_push_delivery_result` and
+  `fn_push_device_any`, for docapi 1.73.0 `PushNotifier`. A story goes to a live account that follows its water body or
+  fish, once, only when it was created in the last 3 days, after the follow and after the phone was registered; at most 5
+  a UTC day; a failed one is tried 3 times. `sp_account_deletion_complete` deletes the account's rows. Tests:
+  `unit_test@PushDelivery.sql` (12), `unit_test@AccountDeletion.sql` 9, `concurrency/PushDeliveryParallel.ps1`.
 - 2026-12-29: **`dbo.fn_lake_regulation_all_json`: every rule that applies to a water body, in the app's row format.** The
   rows of `fn_lake_regulation_json` plus `level` (1 water body, 2 zone, 3 province / state, 4 country); which rules apply is
   `fn_lake_regulation_view_rules`. For docapi 1.72.0 `GET /api/v1/river/regulation/{guid}/all`. Tests:

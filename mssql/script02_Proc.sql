@@ -3559,6 +3559,172 @@ END
 GO
 ------------------------------------------------------------------------------------------------------------------------------------------------------------
 ------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_push_delivery_claim' AND type = 'P')
+    DROP PROCEDURE dbo.sp_push_delivery_claim
+GO
+-- sp_push_delivery_claim : whom to tell about the recent stories in @stories, at most @max accounts x stories a call. What
+-- it returns is claimed: no other call gets it, so the caller sends it and then reports it to sp_push_delivery_result.
+-- Call it again until it returns nothing.
+--   @stories  JSON [{"newsId", "created" (UTC, when the story was created), "lakeId" (or null), "fishIds": []}]
+--   Told: a live account that follows the water body or a fish of the story, on each phone registered to it. Only a story
+--   created in the last 3 days, after the follow began and after the phone was registered, so a new follower or phone gets
+--   nothing old. At most 5 stories per account and UTC day, the newest first; the rest wait for the next day.
+--   Tried again: a claim with no result, or a failed one, after 10 minutes and then after 60, at most 3 times in all.
+--   Returns   newsId, userId, about (name of the followed water body, else fish), token: one row per phone, the oldest
+--             story first. No rows while another call is running.
+-- The token must not be logged. Each step reads one index only: an index seek with a lookup can deadlock with a phone
+-- being registered or a follow being removed.
+-- Called by: docapi PushDeliveryRepository (PushNotifier).
+CREATE OR ALTER PROCEDURE dbo.sp_push_delivery_claim
+    @stories NVARCHAR(MAX),
+    @max     INT = 50
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @now DATETIME2 = SYSUTCDATETIME(), @lock INT;
+    DECLARE @today DATETIME2 = CONVERT(DATE, @now);
+    DECLARE @story TABLE (news UNIQUEIDENTIFIER NOT NULL PRIMARY KEY, created DATETIME2 NOT NULL, lake UNIQUEIDENTIFIER NULL, fish NVARCHAR(MAX) NULL);
+    DECLARE @tag   TABLE (news UNIQUEIDENTIFIER NOT NULL, kind TINYINT NOT NULL, target UNIQUEIDENTIFIER NOT NULL, PRIMARY KEY (kind, target, news));
+    DECLARE @match TABLE (news UNIQUEIDENTIFIER NOT NULL, userid UNIQUEIDENTIFIER NOT NULL, kind TINYINT NOT NULL, target UNIQUEIDENTIFIER NOT NULL,
+                          PRIMARY KEY (userid, kind, target, news));
+    DECLARE @who   TABLE (news UNIQUEIDENTIFIER NOT NULL, userid UNIQUEIDENTIFIER NOT NULL, created DATETIME2 NOT NULL, kind TINYINT NOT NULL,
+                          target UNIQUEIDENTIFIER NOT NULL, PRIMARY KEY (userid, news));
+    DECLARE @phone TABLE (hash BINARY(32) NOT NULL, userid UNIQUEIDENTIFIER NOT NULL, token VARCHAR(4096) NOT NULL, created DATETIME2 NOT NULL,
+                          PRIMARY KEY (userid, created, hash));
+    DECLARE @pick  TABLE (news UNIQUEIDENTIFIER NOT NULL, userid UNIQUEIDENTIFIER NOT NULL, again BIT NOT NULL, PRIMARY KEY (userid, news));
+
+    INSERT INTO @story (news, created, lake, fish)
+    SELECT news, created, lake, fish
+      FROM (SELECT TRY_CONVERT(UNIQUEIDENTIFIER, j.newsId) AS news, TRY_CONVERT(DATETIME2, j.created, 127) AS created,
+                   TRY_CONVERT(UNIQUEIDENTIFIER, j.lakeId) AS lake, j.fishIds AS fish,
+                   ROW_NUMBER() OVER (PARTITION BY TRY_CONVERT(UNIQUEIDENTIFIER, j.newsId) ORDER BY j.created DESC) AS n
+              FROM OPENJSON(@stories) WITH (newsId NVARCHAR(64), created NVARCHAR(40), lakeId NVARCHAR(64), fishIds NVARCHAR(MAX) AS JSON) j) x
+     WHERE news IS NOT NULL AND n = 1 AND created > DATEADD(DAY, -3, @now);
+
+    INSERT INTO @tag (news, kind, target)
+    SELECT news, 1, lake FROM @story WHERE lake IS NOT NULL
+     UNION
+    SELECT s.news, 2, TRY_CONVERT(UNIQUEIDENTIFIER, f.value)
+      FROM @story s CROSS APPLY OPENJSON(s.fish) f
+     WHERE TRY_CONVERT(UNIQUEIDENTIFIER, f.value) IS NOT NULL;
+
+    BEGIN TRANSACTION;
+    EXEC @lock = sp_getapplock @Resource = N'sp_push_delivery_claim', @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 0;
+    IF @lock < 0
+        DELETE FROM @tag;   -- another call is claiming; this one returns no rows
+
+    INSERT INTO @match (news, userid, kind, target)
+    SELECT t.news, f.user_follow_userid, t.kind, t.target
+      FROM @tag t
+      JOIN dbo.user_follow f WITH (INDEX(IX_user_follow_target)) ON f.user_follow_kind = t.kind AND f.user_follow_target = t.target
+    OPTION (RECOMPILE);
+
+    INSERT INTO @who (news, userid, created, kind, target)
+    SELECT news, userid, created, kind, target
+      FROM (SELECT m.news, m.userid, s.created, m.kind, m.target,
+                   ROW_NUMBER() OVER (PARTITION BY m.userid, m.news ORDER BY m.kind, m.target) AS n
+              FROM @match m
+              JOIN @story s ON s.news = m.news
+              JOIN dbo.user_follow f WITH (INDEX(PK_user_follow)) ON f.user_follow_userid = m.userid AND f.user_follow_kind = m.kind AND f.user_follow_target = m.target
+             WHERE f.user_follow_created <= s.created) x
+     WHERE n = 1
+    OPTION (RECOMPILE);
+
+    INSERT INTO @phone (hash, userid, token, created)
+    SELECT push_device_hash, push_device_userid, push_device_token, push_device_created
+      FROM dbo.push_device WITH (INDEX(PK_push_device))
+     WHERE push_device_userid IN (SELECT userid FROM @who)
+    OPTION (RECOMPILE);
+
+    DELETE w FROM @who w
+     WHERE NOT EXISTS (SELECT 1 FROM @phone p WHERE p.userid = w.userid AND p.created <= w.created)
+        OR NOT EXISTS (SELECT 1 FROM dbo.Users u WITH (INDEX(PK_Users)) WHERE u.id = w.userid AND u.deleted = 0)
+    OPTION (RECOMPILE);
+
+    INSERT INTO @pick (news, userid, again)
+    SELECT TOP (@max) news, userid, again
+      FROM (SELECT w.news, w.userid, w.created, 1 AS again
+              FROM @who w
+              JOIN dbo.push_delivery d ON d.push_delivery_userid = w.userid AND d.push_delivery_news = w.news
+             WHERE d.push_delivery_state = 0 AND d.push_delivery_tries < 3
+               AND d.push_delivery_claimed <= DATEADD(MINUTE, CASE d.push_delivery_tries WHEN 1 THEN -10 ELSE -60 END, @now)
+             UNION ALL
+            SELECT x.news, x.userid, x.created, 0
+              FROM (SELECT w.news, w.userid, w.created, ROW_NUMBER() OVER (PARTITION BY w.userid ORDER BY w.created DESC, w.news) AS n
+                      FROM @who w
+                     WHERE NOT EXISTS (SELECT 1 FROM dbo.push_delivery d WHERE d.push_delivery_userid = w.userid AND d.push_delivery_news = w.news)) x
+             WHERE x.n <= 5 - (SELECT COUNT(*) FROM dbo.push_delivery d WHERE d.push_delivery_userid = x.userid AND d.push_delivery_created >= @today)) c
+     ORDER BY created, news, userid
+    OPTION (RECOMPILE);
+
+    UPDATE d SET push_delivery_claimed = @now, push_delivery_tries += 1
+      FROM dbo.push_delivery d
+      JOIN @pick k ON k.userid = d.push_delivery_userid AND k.news = d.push_delivery_news
+     WHERE k.again = 1;
+    INSERT INTO dbo.push_delivery (push_delivery_news, push_delivery_userid, push_delivery_created, push_delivery_claimed)
+    SELECT news, userid, @now, @now FROM @pick WHERE again = 0;
+    IF @lock >= 0
+        DELETE TOP (1000) FROM dbo.push_delivery WHERE push_delivery_created < DATEADD(DAY, -30, @now);
+    COMMIT TRANSACTION;
+
+    SELECT LOWER(CONVERT(CHAR(36), w.news)) AS newsId, LOWER(CONVERT(CHAR(36), w.userid)) AS userId,
+           CASE w.kind WHEN 1 THEN (SELECT l.lake_name FROM dbo.lake l WHERE l.lake_id = w.target)
+                       ELSE (SELECT f.fish_name FROM dbo.fish f WHERE f.fish_id = w.target) END AS about,
+           p.token
+      FROM @pick k
+      JOIN @who w ON w.userid = k.userid AND w.news = k.news
+      JOIN @phone p ON p.userid = w.userid AND p.created <= w.created
+     ORDER BY w.created, w.news, w.userid, p.hash;
+END
+GO
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_push_delivery_result' AND type = 'P')
+    DROP PROCEDURE dbo.sp_push_delivery_result
+GO
+-- sp_push_delivery_result : what became of story @news for account @userid, which sp_push_delivery_claim handed out.
+--   @outcome  1 a phone got it: never sent again
+--             2 no phone can get it (every token is dead or refused): never tried again
+--             0 failed: tried again after a while, at most 3 times in all
+--            -1 not tried (the push service is down, or docapi is stopping): the claim is undone and does not count
+--   @result   1 recorded, 0 there is no open claim (repeating is harmless)
+-- A dead token is removed with sp_push_device_remove.
+-- Called by: docapi PushDeliveryRepository (PushNotifier).
+CREATE OR ALTER PROCEDURE dbo.sp_push_delivery_result
+    @news    UNIQUEIDENTIFIER,
+    @userid  UNIQUEIDENTIFIER,
+    @outcome INT,
+    @result  INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET @result = 0;
+    IF @outcome IN (1, 2)
+    BEGIN
+        UPDATE dbo.push_delivery SET push_delivery_state = @outcome
+         WHERE push_delivery_userid = @userid AND push_delivery_news = @news AND push_delivery_state = 0;
+        SET @result = @@ROWCOUNT;
+    END
+    ELSE IF @outcome = 0
+        SELECT @result = COUNT(*) FROM dbo.push_delivery
+         WHERE push_delivery_userid = @userid AND push_delivery_news = @news AND push_delivery_state = 0;
+    ELSE IF @outcome = -1
+    BEGIN
+        -- the first claim goes away; a later one goes back to the try before it and is due at once
+        DELETE FROM dbo.push_delivery
+         WHERE push_delivery_userid = @userid AND push_delivery_news = @news AND push_delivery_state = 0 AND push_delivery_tries = 1;
+        SET @result = @@ROWCOUNT;
+        IF @result = 0
+        BEGIN
+            UPDATE dbo.push_delivery SET push_delivery_tries -= 1, push_delivery_claimed = DATEADD(MINUTE, -60, push_delivery_claimed)
+             WHERE push_delivery_userid = @userid AND push_delivery_news = @news AND push_delivery_state = 0 AND push_delivery_tries > 1;
+            SET @result = @@ROWCOUNT;
+        END;
+    END;
+END
+GO
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+------------------------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_add_catch_memo_photo' AND type = 'P')
     DROP PROCEDURE dbo.sp_add_catch_memo_photo
 GO
@@ -3873,7 +4039,7 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_account_deletion_comple
 GO
 -- sp_account_deletion_complete : admin @actor erases the data of account @userid, which asked for it. Cannot be undone.
 --   Deleted : private catch logs, catch logs that were never public (no date and no visible photo), hidden photos,
---             saved spots, follows, push devices, messages sent and received, blocks, photo likes, open species suggestions,
+--             saved spots, follows, push devices and alerts, messages sent and received, blocks, photo likes, open species suggestions,
 --             comments the author had already deleted, sign-in links and keys.
 --   Kept    : shared catch logs with their visible photos, and live comments. They stay attached to the Users row,
 --             which is kept as "Deleted user" with no name, e-mail, phone, postal code or address. Users_Prime and
@@ -3928,6 +4094,7 @@ BEGIN
     DELETE FROM dbo.user_spot WHERE user_spot_userid = @userid;
     DELETE FROM dbo.user_follow WHERE user_follow_userid = @userid;
     DELETE FROM dbo.push_device WHERE push_device_userid = @userid;
+    DELETE FROM dbo.push_delivery WHERE push_delivery_userid = @userid;
     DELETE FROM dbo.user_api_key WHERE user_api_key_userid = @userid;
     DELETE FROM dbo.user_mcp_key WHERE user_mcp_key_userid = @userid;
     DELETE FROM dbo.EmailChangeToken WHERE userId = @userid;
