@@ -3437,7 +3437,7 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_user_follow_set' AND ty
     DROP PROCEDURE dbo.sp_user_follow_set
 GO
 -- sp_user_follow_set : @userid starts (@follow = 1) or stops (@follow = 0) following a water body (@kind 1) or a fish
--- (@kind 2). Repeating either is harmless, so a retried call is safe.
+-- (@kind 2). Repeating either is harmless, also at the same instant, so a retried call is safe.
 --   @result  1 now followed (new or already), 0 now not followed (removed or never was), -1 the account already
 --            follows 500, -2 bad kind, a deleted account, or the target is not a dbo.lake / dbo.fish row
 -- Called by: docapi FollowController POST /api/v1/follow (envfish-droid Follow buttons).
@@ -3476,11 +3476,18 @@ BEGIN
     END;
     IF (SELECT COUNT(*) FROM dbo.user_follow WHERE user_follow_userid = @userid) >= 500
     BEGIN
-        SET @result = -1;
+        -- the same call running in parallel may have added it as number 500
+        SET @result = CASE WHEN EXISTS (SELECT 1 FROM dbo.user_follow
+                                         WHERE user_follow_userid = @userid AND user_follow_kind = @kind AND user_follow_target = @target)
+                           THEN 1 ELSE -1 END;
         RETURN;
     END;
+    -- the same call running in parallel may have added it since the check above. These locks make the second one wait here
+    -- and then add nothing; they are taken on the primary key, the index every insert and delete locks first
     INSERT INTO dbo.user_follow (user_follow_userid, user_follow_kind, user_follow_target)
-    VALUES (@userid, @kind, @target);
+    SELECT @userid, @kind, @target
+     WHERE NOT EXISTS (SELECT 1 FROM dbo.user_follow WITH (UPDLOCK, HOLDLOCK, INDEX(PK_user_follow))
+                        WHERE user_follow_userid = @userid AND user_follow_kind = @kind AND user_follow_target = @target);
     SET @result = 1;
 END
 GO
