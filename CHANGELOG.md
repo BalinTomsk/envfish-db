@@ -2,6 +2,13 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-29: **News alerts: whom to tell, and what was sent (envfish-droid P2-16). Not applied to production.** New
+  `dbo.push_delivery` (one row per story and account), `sp_push_delivery_claim`, `sp_push_delivery_result` and
+  `fn_push_device_any`, for docapi 1.73.0 `PushNotifier`. A story goes to a live account that follows its water body or
+  fish, once, only when it was created in the last 3 days, after the follow and after the phone was registered; at most 5
+  a UTC day; a failed one is tried 3 times. `sp_account_deletion_complete` deletes the account's rows. Tests:
+  `unit_test@PushDelivery.sql` (12), `unit_test@AccountDeletion.sql` 9, `concurrency/PushDeliveryParallel.ps1`.
+
 - 2026-12-29: **Push devices, and followers survive a lake merge (envfish-droid P2-15). Applied to production 2026-12-29.**
   New `dbo.push_device` (FCM tokens, keyed by the token's SHA-256) with `sp_push_device_set` (a token another account had
   moves; an 11th device replaces the account's oldest; a deleted or unknown account is refused) and

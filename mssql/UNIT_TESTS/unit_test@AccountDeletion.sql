@@ -13,6 +13,7 @@ GO
   TEST 6 - live comments stay under "Deleted user"; comments the author had deleted are erased
   TEST 7 - the Users row and its copies keep no name, e-mail, phone or address; a second run changes nothing
   TEST 8 - push devices go at the request, not 30 days later; completing removes any left; others keep theirs
+  TEST 9 - completing a deletion deletes the account's news alerts; others keep theirs
 */
 
 BEGIN TRAN AD_Test1
@@ -258,5 +259,28 @@ IF @Err IS NOT NULL OR ISNULL(@R1,0) <> 1 OR @AtRequest <> 0 OR ISNULL(@R2,0) <>
    RAISERROR ('TEST 8 FAIL: push devices %s', 16, -1, @Err)
 ELSE
     print 'TEST 8 PASS: push devices go at the request, others keep theirs'
+IF @@TRANCOUNT > 0 ROLLBACK TRAN
+GO
+
+BEGIN TRAN AD_Test9
+DECLARE @R int, @Mine int, @Others int, @Err nvarchar(2048);
+BEGIN TRY  SET NOCOUNT ON;
+DECLARE @U uniqueidentifier = NEWID(), @O uniqueidentifier = NEWID(), @A uniqueidentifier = NEWID();
+INSERT INTO dbo.Users (id, userName, psw, firstName, lastName, email, question, answer, authType, deleted, access, userType)
+VALUES (@U, 'ad_u9', 0x00000000000000000000000000000000, N'F', N'L', 'ad9@test', N'q', 0x00000000000000000000000000000000, N'Local', 0, 0, 1)
+     , (@O, 'ad_o9', 0x00000000000000000000000000000000, N'F', N'L', 'ad9o@test', N'q', 0x00000000000000000000000000000000, N'Local', 0, 0, 1)
+     , (@A, 'ad_a9', 0x00000000000000000000000000000000, N'F', N'L', 'ad9a@test', N'q', 0x00000000000000000000000000000000, N'Local', 0, 255, 47);
+INSERT INTO dbo.push_delivery (push_delivery_news, push_delivery_userid) VALUES (NEWID(), @U), (NEWID(), @O);
+EXEC dbo.sp_account_deletion_request @userid=@U, @source='app';
+EXEC dbo.sp_account_deletion_complete @actor=@A, @userid=@U, @result=@R OUTPUT;
+SELECT @Mine = COUNT(CASE WHEN push_delivery_userid = @U THEN 1 END), @Others = COUNT(CASE WHEN push_delivery_userid = @O THEN 1 END) FROM dbo.push_delivery;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE();
+END CATCH
+IF @Err IS NOT NULL OR ISNULL(@R,0) <> 1 OR @Mine <> 0 OR @Others <> 1
+   RAISERROR ('TEST 9 FAIL: news alerts %s', 16, -1, @Err)
+ELSE
+    print 'TEST 9 PASS: completing deletes the news alerts, others keep theirs'
 IF @@TRANCOUNT > 0 ROLLBACK TRAN
 GO
