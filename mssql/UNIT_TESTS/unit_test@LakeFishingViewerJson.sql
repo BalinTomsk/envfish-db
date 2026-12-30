@@ -16,6 +16,7 @@ GO
   TEST 3 - a guest gets no position, no private memo, only the best photo, every comment and no pending clone
   TEST 4 - the author gets the position, the private memo, every photo with viewer_liked, can_edit and the pending clone
   TEST 5 - memos are newest catch first (created date when there is no catch date); the species carries its hover card
+  TEST 6 - a user name that is an e-mail address is never handed out, on a memo or a comment, to a guest or a member
 */
 
 BEGIN TRAN TestFishingViewer1
@@ -225,4 +226,44 @@ IF @ok = 1
 ELSE
     RAISERROR ('TEST 5 FAIL [%dms]: memo order or the species hover card are wrong', 16, -1, @ElapsedMs)
 ROLLBACK TRAN TestFishingViewer5
+GO
+
+BEGIN TRAN TestFishingViewer6
+DECLARE @tStart datetime2, @ElapsedMs int, @ok bit = 0;
+BEGIN TRY  SET NOCOUNT ON;
+    DECLARE @Lake uniqueidentifier = NEWID(), @Mail uniqueidentifier = NEWID(), @Named uniqueidentifier = NEWID();
+    DECLARE @M1 uniqueidentifier = NEWID(), @M2 uniqueidentifier = NEWID();
+    DECLARE @zero binary(16) = 0x00000000000000000000000000000000;
+    INSERT INTO dbo.Users (id, userName, psw, firstName, lastName, email, question, answer, authType, deleted)
+    VALUES (@Mail,  'ut6@example.test', @zero, N'F', N'L', 'ut6@example.test',  N'q', @zero, N'Local', 0),
+           (@Named, 'ut6_angler',       @zero, N'F', N'L', 'ut6b@example.test', N'q', @zero, N'Local', 0);
+    INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@Lake, 1, N'UT Fishing Lake 6');
+    EXEC dbo.sp_add_catch_memo @id=@M1, @lake_id=@Lake, @userid=@Mail,  @species=N'UT a', @catch_date='2026-06-02', @private=0;
+    EXEC dbo.sp_add_catch_memo @id=@M2, @lake_id=@Lake, @userid=@Named, @species=N'UT b', @catch_date='2026-06-01', @private=0;
+    INSERT INTO dbo.catch_memo_comment (catch_memo_comment_id, catch_memo_comment_memoid, catch_memo_comment_userid,
+                                        catch_memo_comment_text, catch_memo_comment_created, catch_memo_comment_deleted)
+    VALUES (NEWID(), @M2, @Mail, N'UT one', '2026-06-03', 0), (NEWID(), @M2, @Named, N'UT two', '2026-06-04', 0);
+
+    SET @tStart = SYSUTCDATETIME();
+    DECLARE @guest nvarchar(max) = dbo.fn_lake_fishing_viewer_json(@Lake, NULL, 0);
+    DECLARE @member nvarchar(max) = dbo.fn_lake_fishing_viewer_json(@Lake, @Named, 0);
+    SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
+
+    IF CHARINDEX(N'ut6@example.test', @guest) = 0 AND CHARINDEX(N'ut6@example.test', @member) = 0
+       AND (SELECT COUNT(*) FROM OPENJSON(@guest, '$.memos')) = 2
+       AND JSON_VALUE(@guest, '$.memos[0].catch_memo_user_name') IS NULL
+       AND JSON_VALUE(@guest, '$.memos[1].catch_memo_user_name') = N'ut6_angler'
+       AND JSON_VALUE(@guest, '$.memos[1].comments[0].catch_memo_comment_text') = N'UT one'
+       AND JSON_VALUE(@guest, '$.memos[1].comments[0].catch_memo_comment_user_name') IS NULL
+       AND JSON_VALUE(@guest, '$.memos[1].comments[1].catch_memo_comment_user_name') = N'ut6_angler'
+        SET @ok = 1;
+END TRY
+BEGIN CATCH
+    SET @ok = 0; PRINT 'TEST 6 ERROR: ' + ERROR_MESSAGE();
+END CATCH
+IF @ok = 1
+    PRINT 'TEST 6 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: an e-mail user name is never handed out';
+ELSE
+    RAISERROR ('TEST 6 FAIL [%dms]: an e-mail user name is handed out', 16, -1, @ElapsedMs)
+ROLLBACK TRAN TestFishingViewer6
 GO
