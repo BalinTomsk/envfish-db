@@ -94,9 +94,6 @@ $result = $work | ForEach-Object -ThrottleLimit $work.Count -Parallel {
                 }
             }
         } catch {
-            $e = $_.Exception; while ($e -and $e -isnot [System.Data.SqlClient.SqlException]) { $e = $e.InnerException }
-            # the same follow added twice at the same moment: one of the two gets a duplicate key, which is not tested here
-            if ($role -eq 'follow' -and $e.Number -eq 2627) { continue }
             $bad++; if (!$first) { $first = "$role`: $($_.Exception.InnerException ?? $_.Exception)".Split("`n")[0] }
             if ($con.State -ne 'Open') { $con = [System.Data.SqlClient.SqlConnection]::new($using:cs); $con.Open() }
         }
