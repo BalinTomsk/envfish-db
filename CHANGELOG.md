@@ -2,9 +2,9 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
-- 2026-12-29: **Bug fixed, `sp_user_follow_set`: the same follow added twice at the same instant. Not applied to
-  production.** Both calls found no row and both inserted, so one failed with a duplicate key (2627); as the account's
-  500th follow, the second call could also answer -1 (limit reached) for something it does follow. The insert now looks
+- 2026-12-29: **Bug fixed, `sp_user_follow_set`: the same follow added twice at the same instant. Applied to
+  production 2026-12-30 (UTC).** Both calls found no row and both inserted, so one failed with a duplicate key (2627); as
+  the account's 500th follow, the second call could also answer -1 (limit reached) for something it does follow. The insert now looks
   again under a key lock and adds nothing when the row is there. Parameters and results are unchanged. Tests:
   `concurrency/UserFollowParallel.ps1` (5, all failing before the change), `unit_test@UserFollow.sql` 4;
   `concurrency/PushDeliveryParallel.ps1` no longer ignores that error.
