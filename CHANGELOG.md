@@ -2,8 +2,8 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
-- 2026-12-30: **Bug fixed, `sp_account_deletion_request`: the same request sent twice at the same instant. Not applied to
-  production.** The second call answered -3 (no such live account), or failed with a duplicate key (2627), although the
+- 2026-12-30: **Bug fixed, `sp_account_deletion_request`: the same request sent twice at the same instant. Applied to
+  production 2026-12-30 (UTC).** The second call answered -3 (no such live account), or failed with a duplicate key (2627), although the
   deletion was queued. It now waits for the first one and answers 1. Parameters and results are unchanged. Tests:
   `concurrency/AccountDeletionParallel.ps1` (3; 1 and 2 failing before the change).
 
