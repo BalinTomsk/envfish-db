@@ -4141,15 +4141,18 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_content_report_add' AND
 GO
 -- sp_content_report_add : @userid reports a water-body comment (@kind 1) or a shared catch log (@kind 2) for an admin
 -- to look at. The item stays visible. A second report of the same item by the same account changes nothing.
+-- @author = 1 reports the angler who wrote that item instead of the item (stored as kind 3, target = the author's
+-- Users.id, the item in content_report_item), so the caller never handles an account id.
 --   @result  1 queued (now or before), -1 the account already sent 20 reports this UTC day, -2 bad kind or no (live) account,
---            -3 no such item that others can see, -4 it is the account's own
+--            -3 no such item that others can see, or (@author = 1) its author's account is deleted, -4 it is the account's own
 -- Called by: docapi ContentReportController POST /api/v1/report (envfish-droid Report action).
 CREATE OR ALTER PROCEDURE dbo.sp_content_report_add
     @kind   TINYINT,
     @target UNIQUEIDENTIFIER,
     @userid UNIQUEIDENTIFIER,
     @reason NVARCHAR(MAX),
-    @result INT = NULL OUTPUT
+    @result INT = NULL OUTPUT,
+    @author BIT = 0
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -4158,7 +4161,7 @@ BEGIN
         SET @result = -2;
         RETURN;
     END;
-    DECLARE @author UNIQUEIDENTIFIER = CASE @kind
+    DECLARE @author_id UNIQUEIDENTIFIER = CASE @kind
         WHEN 1 THEN (SELECT lake_comment_userid FROM dbo.lake_comment
                       WHERE lake_comment_id = @target AND lake_comment_deleted = 0)
         ELSE (SELECT m.catch_memo_userid FROM dbo.catch_memo m
@@ -4167,16 +4170,19 @@ BEGIN
                       OR EXISTS (SELECT 1 FROM dbo.catch_memo_photo p
                                   WHERE p.catch_memo_photo_memoid = m.catch_memo_id AND p.catch_memo_photo_hidden = 0)))
         END;
-    IF @author IS NULL
+    IF @author_id IS NULL OR (@author = 1 AND dbo.fn_user_is_deleted(@author_id) = 1)
     BEGIN
         SET @result = -3;
         RETURN;
     END;
-    IF @author = @userid
+    IF @author_id = @userid
     BEGIN
         SET @result = -4;
         RETURN;
     END;
+    DECLARE @item UNIQUEIDENTIFIER;
+    IF @author = 1
+        SELECT @item = @target, @kind = 3, @target = @author_id;
     IF EXISTS (SELECT 1 FROM dbo.content_report
                 WHERE content_report_kind = @kind AND content_report_target = @target
                   AND content_report_status = 0 AND content_report_userid = @userid)
@@ -4193,8 +4199,9 @@ BEGIN
     END;
     DECLARE @new_id UNIQUEIDENTIFIER;
     EXEC dbo.sp_NewGuidV7 @new_id OUTPUT;
-    INSERT INTO dbo.content_report (content_report_id, content_report_kind, content_report_target, content_report_userid, content_report_reason)
-    VALUES (@new_id, @kind, @target, @userid, LEFT(NULLIF(LTRIM(RTRIM(@reason)), N''), 500));
+    INSERT INTO dbo.content_report (content_report_id, content_report_kind, content_report_target, content_report_userid, content_report_reason,
+                                    content_report_item)
+    VALUES (@new_id, @kind, @target, @userid, LEFT(NULLIF(LTRIM(RTRIM(@reason)), N''), 500), @item);
     SET @result = 1;
 END
 GO
@@ -4205,6 +4212,8 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_content_report_decide' 
 GO
 -- sp_content_report_decide : admin @actor answers every waiting report of one item. @remove = 1 takes the item down
 -- (a comment is soft-deleted, a catch log is made private; sp_add_catch_memo then keeps it private), @remove = 0 keeps it.
+-- A reported angler (kind 3): both only close the reports, 1 = the admin acted on the account, 0 = nothing to do. The
+-- account itself is banned on Account/Profile.aspx?userId=.
 --   @result  1 done, 0 no report of that item is waiting, -1 @actor is not an admin
 -- Called by: FishTracker Editor/Moderation.aspx.
 CREATE OR ALTER PROCEDURE dbo.sp_content_report_decide
@@ -4235,7 +4244,7 @@ BEGIN
             UPDATE dbo.lake_comment
                SET lake_comment_deleted = 1, lake_comment_deleted_utc = COALESCE(lake_comment_deleted_utc, SYSUTCDATETIME())
              WHERE lake_comment_id = @target;
-        ELSE
+        ELSE IF @kind = 2
             UPDATE dbo.catch_memo SET catch_memo_private = 1, catch_memo_updated = SYSUTCDATETIME() WHERE catch_memo_id = @target;
     END;
     COMMIT TRANSACTION;

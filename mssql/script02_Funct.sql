@@ -5266,7 +5266,10 @@ IF EXISTS (SELECT * FROM sysobjects WHERE NAME = 'fn_content_report_queue' AND x
     DROP FUNCTION dbo.fn_content_report_queue
 GO
 -- fn_content_report_queue : the reported comments and catch logs waiting for an admin (envfish-droid P4-04), one row
--- per item: how many accounts reported it, their reasons, and the item itself. kind 1 water-body comment, 2 catch log.
+-- per item: how many accounts reported it, their reasons, and the item itself. kind 1 water-body comment, 2 catch log,
+-- 3 an angler (P4-07): target and authorId are the account, body the posts they were reported from, one per line, and
+-- comments / sharedCatches count what the account shows in public (NULL for the other kinds). STRING_AGG and not FOR XML:
+-- one control character in a reason or a comment makes FOR XML fail, and with it the whole queue.
 -- Called by: FishTracker Editor/Moderation.aspx.
 CREATE OR ALTER FUNCTION dbo.fn_content_report_queue ()
 RETURNS TABLE
@@ -5274,21 +5277,38 @@ AS
 RETURN
 (
     SELECT q.kind, q.target, q.reports, q.firstReported,
-           STUFF((SELECT N'; ' + r.content_report_reason
-                    FROM dbo.content_report r
-                   WHERE r.content_report_kind = q.kind AND r.content_report_target = q.target
-                     AND r.content_report_status = 0 AND r.content_report_reason IS NOT NULL
-                   ORDER BY r.content_report_created
-                     FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 2, N'') AS reasons,
-           CASE WHEN q.kind = 1 THEN CAST(c.lake_comment_text AS nvarchar(max))
+           (SELECT STRING_AGG(CAST(r.content_report_reason AS nvarchar(max)), N'; ') WITHIN GROUP (ORDER BY r.content_report_created)
+              FROM dbo.content_report r
+             WHERE r.content_report_kind = q.kind AND r.content_report_target = q.target
+               AND r.content_report_status = 0 AND r.content_report_reason IS NOT NULL) AS reasons,
+           CASE q.kind
+                WHEN 1 THEN CAST(c.lake_comment_text AS nvarchar(max))
+                WHEN 3 THEN (SELECT STRING_AGG(COALESCE(N'Comment: ' + CAST(ic.lake_comment_text AS nvarchar(max)),
+                                                        CASE WHEN im.catch_memo_id IS NOT NULL THEN N'Catch log: ' END + COALESCE(NULLIF(im.catch_memo_species, N''), jf.fish_name, N'no species')
+                                                          + COALESCE(N' | ' + NULLIF(im.catch_memo_title, N''), N'')),
+                                               NCHAR(10)) WITHIN GROUP (ORDER BY i.reported)
+                               FROM (SELECT r.content_report_item AS item, MIN(r.content_report_created) AS reported
+                                       FROM dbo.content_report r
+                                      WHERE r.content_report_kind = 3 AND r.content_report_target = q.target AND r.content_report_status = 0
+                                      GROUP BY r.content_report_item) i
+                               LEFT JOIN dbo.lake_comment ic ON ic.lake_comment_id = i.item
+                               LEFT JOIN dbo.catch_memo im   ON im.catch_memo_id = i.item
+                               LEFT JOIN dbo.fish jf         ON jf.fish_id = im.catch_memo_fish_id)
                 ELSE STUFF(COALESCE(N' | ' + NULLIF(COALESCE(NULLIF(m.catch_memo_species, N''), f.fish_name), N''), N'')
                          + COALESCE(N' | ' + NULLIF(m.catch_memo_angler, N''), N'')
                          + COALESCE(N' | ' + NULLIF(m.catch_memo_title, N''), N'')
                          + COALESCE(N' | ' + NULLIF(CAST(m.catch_memo_text AS nvarchar(max)), N''), N''), 1, 3, N'') END AS body,
            CAST(u.userName AS nvarchar(64)) AS author,
-           COALESCE(c.lake_comment_userid, m.catch_memo_userid) AS authorId,
+           CASE q.kind WHEN 3 THEN q.target ELSE COALESCE(c.lake_comment_userid, m.catch_memo_userid) END AS authorId,
            l.lake_id AS lakeId, l.lake_name AS lakeName,
-           (SELECT COUNT(*) FROM dbo.catch_memo_photo p WHERE p.catch_memo_photo_memoid = m.catch_memo_id AND p.catch_memo_photo_hidden = 0) AS photos
+           (SELECT COUNT(*) FROM dbo.catch_memo_photo p WHERE p.catch_memo_photo_memoid = m.catch_memo_id AND p.catch_memo_photo_hidden = 0) AS photos,
+           CASE WHEN q.kind = 3 THEN (SELECT COUNT(*) FROM dbo.lake_comment n
+                                       WHERE n.lake_comment_userid = q.target AND n.lake_comment_deleted = 0) END AS comments,
+           CASE WHEN q.kind = 3 THEN (SELECT COUNT(*) FROM dbo.catch_memo n
+                                       WHERE n.catch_memo_userid = q.target AND n.catch_memo_private = 0
+                                         AND (n.catch_memo_catch_date IS NOT NULL
+                                              OR EXISTS (SELECT 1 FROM dbo.catch_memo_photo p
+                                                          WHERE p.catch_memo_photo_memoid = n.catch_memo_id AND p.catch_memo_photo_hidden = 0))) END AS sharedCatches
       FROM (SELECT content_report_kind AS kind, content_report_target AS target,
                    COUNT(DISTINCT content_report_userid) AS reports, MIN(content_report_created) AS firstReported
               FROM dbo.content_report
@@ -5297,7 +5317,7 @@ RETURN
       LEFT JOIN dbo.lake_comment c ON q.kind = 1 AND c.lake_comment_id = q.target
       LEFT JOIN dbo.catch_memo m   ON q.kind = 2 AND m.catch_memo_id = q.target
       LEFT JOIN dbo.fish f         ON f.fish_id = m.catch_memo_fish_id
-      LEFT JOIN dbo.Users u        ON u.id = COALESCE(c.lake_comment_userid, m.catch_memo_userid)
+      LEFT JOIN dbo.Users u        ON u.id = CASE q.kind WHEN 3 THEN q.target ELSE COALESCE(c.lake_comment_userid, m.catch_memo_userid) END
       LEFT JOIN dbo.lake l         ON l.lake_id = COALESCE(c.lake_comment_lakeid, m.catch_memo_lake_id)
 );
 GO

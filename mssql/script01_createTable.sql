@@ -2960,14 +2960,15 @@ CREATE TABLE dbo.account_deletion
 GO
 -----------------------------------------------------------------------------------------------------------------------------------------------
 -- content_report : one account's report of another angler's water-body comment (kind 1, lake_comment_id) or shared
--- catch log (kind 2, catch_memo_id), envfish-droid P4-04. status 0 waits for an admin, 1 the admin removed the item,
--- 2 the admin kept it. A reported item stays visible until it is removed. No FK: the target is in one of two tables.
+-- catch log (kind 2, catch_memo_id), envfish-droid P4-04, or of the angler who wrote one (kind 3, Users.id, P4-07).
+-- status 0 waits for an admin, 1 the admin removed the item (kind 3: acted on the account), 2 the admin kept it.
+-- A reported item stays visible until it is removed. No FK: the target is in one of three tables.
 -- Written only by sp_content_report_add / sp_content_report_decide, read by fn_content_report_queue.
 CREATE TABLE dbo.content_report
     (
         -- v7 guid via sp_NewGuidV7 in sp_content_report_add (peer-to-peer replication, no IDENTITY)
         content_report_id         UNIQUEIDENTIFIER NOT NULL CONSTRAINT PK_content_report PRIMARY KEY,
-        content_report_kind       TINYINT          NOT NULL CONSTRAINT CH_content_report_kind CHECK (content_report_kind IN (1, 2)),
+        content_report_kind       TINYINT          NOT NULL CONSTRAINT CH_content_report_kind CHECK (content_report_kind IN (1, 2, 3)),
         content_report_target     UNIQUEIDENTIFIER NOT NULL,
         content_report_userid     UNIQUEIDENTIFIER NOT NULL,   -- who reported it (dbo.Users.id)
         content_report_reason     NVARCHAR(500)    NULL,
@@ -2975,7 +2976,8 @@ CREATE TABLE dbo.content_report
         content_report_status     TINYINT          NOT NULL CONSTRAINT DF_content_report_status DEFAULT 0
             CONSTRAINT CH_content_report_status CHECK (content_report_status IN (0, 1, 2)),
         content_report_decided    DATETIME2        NULL,
-        content_report_decided_by UNIQUEIDENTIFIER NULL        -- the admin's dbo.Users.id
+        content_report_decided_by UNIQUEIDENTIFIER NULL,       -- the admin's dbo.Users.id
+        content_report_item       UNIQUEIDENTIFIER NULL        -- kind 3: the comment or catch log it was sent from
     );
 GO
 CREATE INDEX IX_content_report_target ON dbo.content_report (content_report_kind, content_report_target, content_report_status);
