@@ -2,6 +2,13 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-30: **`env.fn_station_chance_json`: a fish's chance at a list of stations on a chosen day. Not applied to
+  production.** `dbo.fish_location.today` holds the chance of the UTC date, so in the evening in North America the app's
+  station list showed tomorrow's. env_service 0.7.0 asks this function for the stations whose own date is still the day
+  before; the rule is that of `week[]` in `env.fn_fish_reasoning_json`. No existing object changes, and the stored score,
+  which the website map shows, stays as it is. Goes before env_service 0.7.0. Test: `unit_test@EnvForecast.sql` 3
+  (Ontario and British Columbia at 02:39 UTC on January 1), failing before the change.
+
 - 2026-12-30: **The catch log never hands out a user name that is an e-mail address (envfish-droid P4-07). Applied to
   production 2026-12-30.** An account created without a display name gets its e-mail address as `Users.userName`;
   `fn_catch_memo_list` and `fn_catch_memo_comment_list` returned it, and the website's Fishing page shows it to guests.

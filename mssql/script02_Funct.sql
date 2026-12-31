@@ -7530,6 +7530,34 @@ END
 GO
 
 --------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID('env.fn_station_chance_json') AND type IN ('FN','IF','TF'))
+    DROP FUNCTION env.fn_station_chance_json
+GO
+-- A fish's chance at the listed stations at the UTC time @at, by the same rule as week[] of env.fn_fish_reasoning_json
+-- (month, moon day and date of @at). dbo.fish_location.today holds the chance of the UTC date only, which in the evening
+-- in North America is tomorrow's; env_service asks here for the stations whose own date is still the day before.
+-- @sids: a JSON array of dbo.WaterStation.sid. Returns [{"sid":..,"today":..}] by sid; a station without the fish is
+-- left out. Reads only: the stored score, which the website map shows, stays as it is.
+-- Called by: env_service ForecastService.StationsAsync (GET /api/v1/env/forecast/stations).
+-- SELECT env.fn_station_chance_json('2cffb500-3e59-4120-9460-055856e9ac5c', DATEADD(DAY, -1, SYSUTCDATETIME()), N'[263862,263855]')
+CREATE FUNCTION env.fn_station_chance_json( @fish_id uniqueidentifier, @at datetime2, @sids nvarchar(max) )
+RETURNS nvarchar(max)
+AS
+BEGIN
+    DECLARE @station TABLE ( id uniqueidentifier PRIMARY KEY, sid int NOT NULL );
+    INSERT INTO @station (id, sid)
+    SELECT w.id, w.sid FROM dbo.WaterStation w WHERE w.sid IN (SELECT CAST(j.value AS int) FROM OPENJSON(@sids) j);
+
+    DECLARE @month tinyint = MONTH(@at), @moon_day tinyint = dbo.fn_moon_day(@at), @day date = CAST(@at AS date);
+
+    RETURN ISNULL(( SELECT s.sid, x.newToday AS today
+                      FROM @station s
+                      JOIN env.fn_fish_location_today(@month, @moon_day, @day) x ON x.station_Id = s.id AND x.fish_Id = @fish_id
+                     ORDER BY s.sid FOR JSON PATH ), '[]');
+END
+GO
+
+--------------------------------------------------------------------------------------------------------------------------------------------------
 IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID('env.fn_fish_reasoning_json') AND type IN ('FN','IF','TF'))
     DROP FUNCTION env.fn_fish_reasoning_json
 GO
