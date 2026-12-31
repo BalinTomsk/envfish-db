@@ -81,3 +81,58 @@ ELSE
 
 ROLLBACK TRAN Test03
 GO
+
+BEGIN TRAN Test04
+    declare @test_name sysname = N'Test04 [env.sp_update_probability] : the listed stations get the chance of the day before, the others of the UTC date'
+DECLARE @tStart datetime2, @ElapsedMs int;
+DECLARE @before int, @utc int, @on int, @bc int, @other int, @all int, @again int, @none int;
+BEGIN TRY  SET NOCOUNT ON;
+SET @tStart = SYSUTCDATETIME();
+
+DELETE FROM env.Setting WHERE name = 'probability_source';
+INSERT INTO env.Setting (name, value) VALUES ('probability_source', 'env');
+-- a weather front only on the day before makes the two days' chances differ
+DECLARE @group char(2), @state varchar(8);
+SELECT TOP 1 @group = pressure_group, @state = pressure_state FROM dbo.pressure_response WHERE factor < 0.95 ORDER BY factor, pressure_group, pressure_state;
+DECLARE @now datetime2 = SYSUTCDATETIME();
+DECLARE @fish uniqueidentifier = NEWID(), @sOn uniqueidentifier = NEWID(), @sBc uniqueidentifier = NEWID(), @sOther uniqueidentifier = NEWID();
+INSERT INTO dbo.fish (fish_id, fish_name, fish_latin, created, stamp, fish_moon_sensitive, fish_migrate_pattern, fish_pressure_group)
+     VALUES (@fish, N'UT-EP-fish4', N'UT EP four', @now, @now, 0, 0, @group);
+INSERT INTO dbo.WaterStation (id, MLI, lat, lon, country, state, locDesc, locType, locName, county, lakeName, supported, sid)
+VALUES (@sOn, 'UT_EP_4_ON', 43.47, -80.52, 'CA', 'ON', N'unit-test station', 2, N'UT EP ON', N'UT County', N'UT EP Lake', 1, 998402)
+     , (@sBc, 'UT_EP_4_BC', 49.25, -122.90, 'CA', 'BC', N'unit-test station', 2, N'UT EP BC', N'UT County', N'UT EP Lake', 1, 998403)
+     , (@sOther, 'UT_EP_4_X', 50.00, -100.00, 'CA', NULL, N'unit-test station', 2, N'UT EP X', N'UT County', N'UT EP Lake', 1, 998404);
+INSERT INTO env.StationDay (sid, dt, pressure_state, pressure_weight)
+SELECT sid, CAST(DATEADD(DAY, -1, @now) AS date), @state, 1 FROM (VALUES (998402), (998403), (998404)) s(sid);
+INSERT INTO dbo.fish_location (station_Id, fish_Id, probability, today, stamp, id)
+VALUES (@sOn, @fish, 80, 1, GETUTCDATE(), 998502), (@sBc, @fish, 80, 1, GETUTCDATE(), 998503), (@sOther, @fish, 80, 1, GETUTCDATE(), 998504);
+SELECT @before = newToday FROM env.fn_fish_location_today(MONTH(DATEADD(DAY, -1, @now)), dbo.fn_moon_day(DATEADD(DAY, -1, @now)), DATEADD(DAY, -1, @now)) WHERE id = 998502;
+SELECT @utc = newToday FROM env.fn_fish_location_today(MONTH(@now), dbo.fn_moon_day(@now), @now) WHERE id = 998502;
+
+DECLARE @r TABLE (n int);
+INSERT INTO @r EXEC env.sp_update_probability @stations_on_day_before = N'[998402,998403,-5]';
+SELECT @on = MAX(CASE id WHEN 998502 THEN today END), @bc = MAX(CASE id WHEN 998503 THEN today END)
+     , @other = MAX(CASE id WHEN 998504 THEN today END) FROM dbo.fish_location WHERE fish_Id = @fish;
+-- the same call again changes nothing: the two halves do not undo each other
+DELETE FROM @r;
+INSERT INTO @r EXEC env.sp_update_probability @stations_on_day_before = N'[998402,998403,-5]';
+SELECT @again = n FROM @r;
+-- without a list (env_service 0.7.0): every station gets the UTC date's chance
+DELETE FROM @r;
+INSERT INTO @r EXEC env.sp_update_probability;
+SELECT @all = COUNT(*) FROM dbo.fish_location WHERE fish_Id = @fish AND today = @utc;
+
+END TRY
+BEGIN CATCH
+    SELECT ERROR_NUMBER() AS ErrorNumber, ERROR_SEVERITY() AS ErrorSeverity, ERROR_STATE() AS ErrorState
+         , @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, ERROR_MESSAGE() AS ErrorMessage
+END CATCH
+SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
+
+IF @before <> @utc AND @on = @before AND @bc = @before AND @other = @utc AND @again = 0 AND @all = 3
+    print 'TEST 4 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: listed stations on the day before, others on UTC'
+ELSE
+    RAISERROR ('TEST 4 FAIL [%dms]: day before %d, UTC %d; ON %d, BC %d, other %d, again %d, all %d', 16, -1, @ElapsedMs, @before, @utc, @on, @bc, @other, @again, @all)
+
+IF @@TRANCOUNT > 0 ROLLBACK TRAN Test04
+GO

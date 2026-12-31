@@ -2,8 +2,14 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
-- 2026-12-30: **`env.fn_station_chance_json`: a fish's chance at a list of stations on a chosen day. Not applied to
-  production.** `dbo.fish_location.today` holds the chance of the UTC date, so in the evening in North America the app's
+- 2026-12-30: **`env.sp_update_probability`: the stored forecast score follows each station's own day. Not applied to
+  production.** New optional `@stations_on_day_before`: the stations it lists (their date is still the day before the UTC
+  date, the evening in North America) get the chance of that day, the others that of the UTC date. So the website's
+  forecast map no longer shows tomorrow's chance in the evening. Without the parameter nothing changes. Goes before
+  env_service 0.8.0, which sends the list. Test: `unit_test@EnvProbability.sql` 4, failing before the change.
+
+- 2026-12-30: **`env.fn_station_chance_json`: a fish's chance at a list of stations on a chosen day. Applied to
+  production 2026-12-31 (UTC).** `dbo.fish_location.today` holds the chance of the UTC date, so in the evening in North America the app's
   station list showed tomorrow's. env_service 0.7.0 asks this function for the stations whose own date is still the day
   before; the rule is that of `week[]` in `env.fn_fish_reasoning_json`. No existing object changes, and the stored score,
   which the website map shows, stays as it is. Goes before env_service 0.7.0. Test: `unit_test@EnvForecast.sql` 3

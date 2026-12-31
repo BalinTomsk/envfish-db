@@ -5772,8 +5772,13 @@ GO
 -- writes only the rows whose value changes. No fill step (env_service runs the flow / pressure fills in MySQL before it
 -- pushes) and no oxygen UPDATE (the function ignores oxygen older than 7 days). Works only while env.Setting
 -- probability_source = 'env': otherwise it returns -1 and writes nothing. One run at a time (applock, no wait: -2).
+-- @stations_on_day_before: a JSON array of dbo.WaterStation.sid whose own date is still the day before the UTC date (the
+-- evening in North America; env_service knows the time zones). They get the chance of that day, the others that of the
+-- UTC date, so the website's forecast map and the app's list show the station's own today. NULL = every station on the
+-- UTC date.
 -- Returns (and SELECTs) the rows changed. Called by: env_service (C#) HandOverJob, after the pushes.
 CREATE PROCEDURE env.sp_update_probability
+    @stations_on_day_before nvarchar(max) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -5794,14 +5799,32 @@ BEGIN
 
     BEGIN TRY
         DECLARE @now datetime2 = SYSUTCDATETIME();
+        DECLARE @day_before datetime2 = DATEADD(DAY, -1, @now);
         DECLARE @n int;
+        DECLARE @day_before_station TABLE ( station_Id uniqueidentifier PRIMARY KEY );
+        INSERT INTO @day_before_station (station_Id)
+        SELECT w.id FROM dbo.WaterStation w WHERE w.sid IN (SELECT CAST(j.value AS int) FROM OPENJSON(@stations_on_day_before) j);
+
+        -- RECOMPILE: with a plan that does not know the size of the list an update takes 40 s instead of 2
         UPDATE fl
            SET fl.today = x.newToday, fl.stamp = GETUTCDATE()
           FROM dbo.fish_location fl
           JOIN env.fn_fish_location_today(MONTH(@now), dbo.fn_moon_day(@now), CAST(@now AS date)) x
             ON x.station_Id = fl.station_Id AND x.fish_Id = fl.fish_Id
-         WHERE fl.today IS NULL OR fl.today <> x.newToday;
+         WHERE (fl.today IS NULL OR fl.today <> x.newToday)
+           AND NOT EXISTS (SELECT 1 FROM @day_before_station b WHERE b.station_Id = fl.station_Id)
+        OPTION (RECOMPILE);
         SET @n = @@ROWCOUNT;
+
+        UPDATE fl
+           SET fl.today = x.newToday, fl.stamp = GETUTCDATE()
+          FROM @day_before_station b
+          JOIN dbo.fish_location fl ON fl.station_Id = b.station_Id
+          JOIN env.fn_fish_location_today(MONTH(@day_before), dbo.fn_moon_day(@day_before), CAST(@day_before AS date)) x
+            ON x.station_Id = fl.station_Id AND x.fish_Id = fl.fish_Id
+         WHERE fl.today IS NULL OR fl.today <> x.newToday
+        OPTION (RECOMPILE);
+        SET @n += @@ROWCOUNT;
         EXEC sp_releaseapplock @Resource = 'env.sp_update_probability', @LockOwner = 'Session';
         SELECT @n AS rows_changed;
         RETURN @n;
