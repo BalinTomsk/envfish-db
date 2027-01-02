@@ -246,6 +246,20 @@ CREATE TABLE provider_coverage
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
 
 -- ------------------------------------------------------------------------------------------------------------
+-- weather_claim: which weather run took a station last (one row per station, updated in place). No row = never taken.
+-- sp_station_weather_claim writes and reads it, so runs that start at the same time (Java and C#, several providers)
+-- take different stations. Only providers that deliver a forecast claim.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE weather_claim
+(
+    station_id  INT          NOT NULL,
+    provider    VARCHAR(32)  NOT NULL,     -- the claiming run's provider: 'weather-gov', 'visual-crossing', 'open'
+    claimed     DATETIME     NOT NULL,
+    CONSTRAINT pk_weather_claim PRIMARY KEY (station_id),
+    CONSTRAINT fk_weather_claim_station FOREIGN KEY (station_id) REFERENCES station (station_id) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
 -- job_run: one row per finished ingest cycle (new). waterservice / weather record it; env_service reads the
 -- unhanded rows (v_job_run_pending), does the fish hand-over to MSSQL, then marks them (sp_job_run_handed_over).
 -- The status page reads it too. Kept 30 days.

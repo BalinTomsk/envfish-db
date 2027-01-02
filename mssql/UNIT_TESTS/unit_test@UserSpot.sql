@@ -21,7 +21,8 @@ SET @tStart = SYSUTCDATETIME();
 
 -- 1. prepare data for unit test
 
-DECLARE @Lake1 uniqueidentifier = (SELECT TOP 1 lake_id FROM dbo.vw_lake WHERE lake_name IS NOT NULL);
+DECLARE @Lake1 uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake1, 2, N'US Test Lake');
 DECLARE @Me1 uniqueidentifier = NEWID(), @Spot1 uniqueidentifier = NEWID();
 
 -- 2. execute unit test

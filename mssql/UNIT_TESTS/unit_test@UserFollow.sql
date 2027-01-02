@@ -7,6 +7,9 @@ GO
   TEST 1 - follow a water body and a fish; a repeat changes nothing; the list shows both with their names
   TEST 2 - unfollow removes it, and again is harmless; another account's list stays empty
   TEST 3 - a bad kind or a target that is not a lake / fish is refused
+  TEST 4 - at 500 follows a new one is refused, one of the 500 still answers followed
+
+  The same follow added by many callers at once: concurrency/UserFollowParallel.ps1.
 */
 
 -- ============================================================================
@@ -21,7 +24,8 @@ SET @tStart = SYSUTCDATETIME();
 
 -- 1. prepare data for unit test
 
-DECLARE @Lake1 uniqueidentifier = (SELECT TOP 1 lake_id FROM dbo.vw_lake WHERE lake_name IS NOT NULL);
+DECLARE @Lake1 uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake1, 2, N'UF Test Lake');
 DECLARE @Fish1 uniqueidentifier = (SELECT TOP 1 fish_id FROM dbo.fish);
 DECLARE @Me1 uniqueidentifier = NEWID();
 
@@ -64,7 +68,8 @@ SET @tStart = SYSUTCDATETIME();
 
 -- 1. prepare data for unit test
 
-DECLARE @Lake1 uniqueidentifier = (SELECT TOP 1 lake_id FROM dbo.vw_lake WHERE lake_name IS NOT NULL);
+DECLARE @Lake1 uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake1, 2, N'UF Test Lake');
 DECLARE @Me1 uniqueidentifier = NEWID(), @Other1 uniqueidentifier = NEWID();
 EXEC dbo.sp_user_follow_set @userid=@Me1, @kind=1, @target=@Lake1, @follow=1;
 SET @Other = dbo.fn_user_follow_list_json(@Other1);
@@ -103,7 +108,8 @@ SET @tStart = SYSUTCDATETIME();
 
 -- 1. prepare data for unit test
 
-DECLARE @Lake1 uniqueidentifier = (SELECT TOP 1 lake_id FROM dbo.vw_lake WHERE lake_name IS NOT NULL);
+DECLARE @Lake1 uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake1, 2, N'UF Test Lake');
 DECLARE @Me1 uniqueidentifier = NEWID();
 
 -- 2. execute unit test
@@ -128,4 +134,44 @@ ELSE
     print 'TEST 3 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: bad kind, unknown target refused'
 
 ROLLBACK TRAN UF_Test3
+GO
+
+-- ============================================================================
+-- TEST 4: the limit of 500
+-- ============================================================================
+BEGIN TRAN UF_Test4
+    declare @test_name sysname = N'UF_Test4 [sp_user_follow_set] : limit of 500'
+DECLARE @tStart datetime2, @ElapsedMs int, @R1 int, @R2 int, @R3 int, @Rows int;
+BEGIN TRY  SET NOCOUNT ON;
+SET @tStart = SYSUTCDATETIME();
+
+-- 1. prepare data for unit test
+
+DECLARE @Lake1 uniqueidentifier = NEWID(), @Lake2 uniqueidentifier = NEWID(), @Me1 uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@Lake1, 2, N'UF Test Lake 500'), (@Lake2, 2, N'UF Test Lake 501');
+INSERT INTO dbo.user_follow (user_follow_userid, user_follow_kind, user_follow_target)
+SELECT TOP (499) @Me1, 1, NEWID() FROM sys.all_columns;
+
+-- 2. execute unit test
+
+EXEC dbo.sp_user_follow_set @userid=@Me1, @kind=1, @target=@Lake1, @follow=1, @result=@R1 OUTPUT;
+EXEC dbo.sp_user_follow_set @userid=@Me1, @kind=1, @target=@Lake2, @follow=1, @result=@R2 OUTPUT;
+EXEC dbo.sp_user_follow_set @userid=@Me1, @kind=1, @target=@Lake1, @follow=1, @result=@R3 OUTPUT;
+SET @Rows = (SELECT COUNT(*) FROM dbo.user_follow WHERE user_follow_userid = @Me1);
+
+END TRY
+BEGIN CATCH
+    SELECT ERROR_NUMBER() AS ErrorNumber,    ERROR_SEVERITY() AS ErrorSeverity, ERROR_STATE()   AS ErrorState
+         , @test_name     AS ErrorProcedure, ERROR_LINE()     AS ErrorLine,     ERROR_MESSAGE() AS ErrorMessage
+END CATCH
+SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
+
+-- 3. result verification
+
+IF @R1 IS NULL OR @R1 <> 1 OR @R2 <> -1 OR @R3 <> 1 OR @Rows <> 500
+   RAISERROR ('TEST 4 FAIL [%dms]: expected the 501st follow refused and the 500th kept', 16, -1, @ElapsedMs)
+ELSE
+    print 'TEST 4 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: 501st follow refused, the 500th kept'
+
+ROLLBACK TRAN UF_Test4
 GO

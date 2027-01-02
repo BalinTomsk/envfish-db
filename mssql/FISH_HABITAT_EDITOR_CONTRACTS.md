@@ -48,6 +48,7 @@ can select a dedicated read/save connection; the default is the primary connecti
 operations retain IFishGeneralRepository and its primary connection, so use a wholly local test
 configuration for page write QA. The shared preview retains staged legacy save until activation.
 
-The paired frontend build and approved procedure deployment are needed before production activation.
+The procedure was installed in production on 2026-12-26 with the user's approval. The setting is on for the local
+Core site only, where one real save was confirmed on 2026-12-27 UTC.
 Administrator browser comparison and full role/state parity remain pending; local tests are not
 a completion claim.

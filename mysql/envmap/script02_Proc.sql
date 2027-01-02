@@ -59,11 +59,12 @@ END //
 --   lake_dam, lake_waterfall   move, stamp now. bar_deg is kept: it is recomputed when the barriers are next loaded.
 --   lake_map        a file the survivor already has (same hash) is dropped, the others move (UK_lake_map).
 --   lake_doc        same rule as lake_map (UK_lake_doc).
+--   lake_depth      the contours linked to p_from move (fn_lake_depth_geojson hides a contour linked to another id).
 --   Re-running it finds nothing to do. Ids are compared lower-case. p_from = p_to or a NULL id is refused (45000).
 --   p_result: {"shapesUnited", "shapesMoved", "dams", "waterfalls", "mapsMoved", "mapsDropped", "docsMoved",
---             "docsDropped"}.
+--             "docsDropped", "depths"}.
 --   Callers: the merge run's generated MySQL script (us_import), the merge_table catch-up for merges made in the
---   production editor. Tests: unit_test@EnvmapWrite.sql 8-9.
+--   production editor. Tests: unit_test@EnvmapWrite.sql 8-9, 14.
 -- ------------------------------------------------------------------------------------------------------------
 DROP PROCEDURE IF EXISTS sp_merge_lakes //
 CREATE PROCEDURE sp_merge_lakes(
@@ -83,6 +84,7 @@ BEGIN
     DECLARE v_dropped INT DEFAULT 0;
     DECLARE v_docs INT DEFAULT 0;
     DECLARE v_docs_dropped INT DEFAULT 0;
+    DECLARE v_depths INT DEFAULT 0;
     SET p_result = NULL;
     IF p_from IS NULL OR p_to IS NULL OR LOWER(p_from) = LOWER(p_to) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'sp_merge_lakes: two different water-body ids are required';
@@ -133,9 +135,12 @@ BEGIN
     UPDATE lake_doc SET lake_id = p_to WHERE lake_id = p_from;
     SET v_docs = ROW_COUNT();
 
+    UPDATE lake_depth SET lake_id = p_to WHERE lake_id = p_from;
+    SET v_depths = ROW_COUNT();
+
     SET p_result = JSON_OBJECT('shapesUnited', v_united, 'shapesMoved', v_moved, 'dams', v_dams, 'waterfalls', v_falls,
                                'mapsMoved', v_maps, 'mapsDropped', v_dropped,
-                               'docsMoved', v_docs, 'docsDropped', v_docs_dropped);
+                               'docsMoved', v_docs, 'docsDropped', v_docs_dropped, 'depths', v_depths);
 END //
 
 -- ------------------------------------------------------------------------------------------------------------

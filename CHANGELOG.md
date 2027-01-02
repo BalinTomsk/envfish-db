@@ -7,11 +7,99 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   `sp_ml_weather_day_save`, `sp_ml_weather_forecast_save`. Used by `ml-water` 1.1.0 for US station 380. Test:
   `UNIT_TESTS/unit_test@HistoricalMlWeather.sql` (passed on a throwaway MySQL 8.0).
 
+- 2026-12-30: **`env.sp_update_probability`: the stored forecast score follows each station's own day. Not applied to
+  production.** New optional `@stations_on_day_before`: the stations it lists (their date is still the day before the UTC
+  date, the evening in North America) get the chance of that day, the others that of the UTC date. So the website's
+  forecast map no longer shows tomorrow's chance in the evening. Without the parameter nothing changes. Goes before
+  env_service 0.8.0, which sends the list. Test: `unit_test@EnvProbability.sql` 4, failing before the change.
+
+- 2026-12-30: **`env.fn_station_chance_json`: a fish's chance at a list of stations on a chosen day. Applied to
+  production 2026-12-31 (UTC).** `dbo.fish_location.today` holds the chance of the UTC date, so in the evening in North America the app's
+  station list showed tomorrow's. env_service 0.7.0 asks this function for the stations whose own date is still the day
+  before; the rule is that of `week[]` in `env.fn_fish_reasoning_json`. No existing object changes, and the stored score,
+  which the website map shows, stays as it is. Goes before env_service 0.7.0. Test: `unit_test@EnvForecast.sql` 3
+  (Ontario and British Columbia at 02:39 UTC on January 1), failing before the change.
+
+- 2026-12-30: **The catch log never hands out a user name that is an e-mail address (envfish-droid P4-07). Applied to
+  production 2026-12-30.** An account created without a display name gets its e-mail address as `Users.userName`;
+  `fn_catch_memo_list` and `fn_catch_memo_comment_list` returned it, and the website's Fishing page shows it to guests.
+  Both now return NULL for such a name (the page says "Angler"), as `fn_lake_comment_list_json` and docapi's catch list
+  already did. Production had no such account on 2026-12-30. Test: `unit_test@LakeFishingViewerJson.sql` 6.
+
+- 2026-12-30: **An angler can be reported, not only one item (envfish-droid P4-07). Applied to production 2026-12-30.**
+  `sp_content_report_add` takes `@author BIT = 0`; with 1 it queues the author of the named comment or catch log as kind 3
+  (target = `Users.id`, the item in the new column `content_report.content_report_item`). `fn_content_report_queue` shows
+  one row per account with the reported posts and the new columns `comments` and `sharedCatches`;
+  `sp_content_report_decide` only closes such reports. Existing callers are unaffected. Fixed on the way: a control
+  character in a reason made `fn_content_report_queue` fail for every report (FOR XML), now STRING_AGG. Goes before docapi
+  1.75.0 and the website panel. Tests: `unit_test@ContentReport.sql` 7-10.
+
+- 2026-12-30: **Bug fixed, `sp_account_deletion_request`: the same request sent twice at the same instant. Applied to
+  production 2026-12-30 (UTC).** The second call answered -3 (no such live account), or failed with a duplicate key (2627), although the
+  deletion was queued. It now waits for the first one and answers 1. Parameters and results are unchanged. Tests:
+  `concurrency/AccountDeletionParallel.ps1` (3; 1 and 2 failing before the change).
+
+- 2026-12-29: **Bug fixed, `sp_user_follow_set`: the same follow added twice at the same instant. Applied to
+  production 2026-12-30 (UTC).** Both calls found no row and both inserted, so one failed with a duplicate key (2627); as
+  the account's 500th follow, the second call could also answer -1 (limit reached) for something it does follow. The insert now looks
+  again under a key lock and adds nothing when the row is there. Parameters and results are unchanged. Tests:
+  `concurrency/UserFollowParallel.ps1` (5, all failing before the change), `unit_test@UserFollow.sql` 4;
+  `concurrency/PushDeliveryParallel.ps1` no longer ignores that error.
+
+- 2026-12-29: **News alerts: whom to tell, and what was sent (envfish-droid P2-16). Not applied to production.** New
+  `dbo.push_delivery` (one row per story and account), `sp_push_delivery_claim`, `sp_push_delivery_result` and
+  `fn_push_device_any`, for docapi 1.73.0 `PushNotifier`. A story goes to a live account that follows its water body or
+  fish, once, only when it was created in the last 3 days, after the follow and after the phone was registered; at most 5
+  a UTC day; a failed one is tried 3 times. `sp_account_deletion_complete` deletes the account's rows. Tests:
+  `unit_test@PushDelivery.sql` (12), `unit_test@AccountDeletion.sql` 9, `concurrency/PushDeliveryParallel.ps1`.
+- 2026-12-29: **`dbo.fn_lake_regulation_all_json`: every rule that applies to a water body, in the app's row format.** The
+  rows of `fn_lake_regulation_json` plus `level` (1 water body, 2 zone, 3 province / state, 4 country); which rules apply is
+  `fn_lake_regulation_view_rules`. For docapi 1.72.0 `GET /api/v1/river/regulation/{guid}/all`. Tests:
+  `unit_test@LakeRegulationAllJson.sql` (4). Applied to CTRL and production 2026-12-29.
+
+- 2026-12-29: **Push devices, and followers survive a lake merge (envfish-droid P2-15). Applied to production 2026-12-29.**
+  New `dbo.push_device` (FCM tokens, keyed by the token's SHA-256) with `sp_push_device_set` (a token another account had
+  moves; an 11th device replaces the account's oldest; a deleted or unknown account is refused) and
+  `sp_push_device_remove`. `sp_account_deletion_request` and `sp_account_deletion_complete` delete the account's rows.
+  Called by docapi 1.71.0, so this goes first. **Bug fixed, `sp_MergeLakes`:** it left `dbo.user_follow` on the deleted
+  row, so followers of a merged water body lost it; they now follow the survivor, once, with the earlier date. Tests:
+  `unit_test@PushDevice.sql` (8), `unit_test@AccountDeletion.sql` 8, `unit_test@LakeMerge.sql` 15-16, failing before the
+  change.
+
+- 2026-12-28: **MySQL `envdata.sp_station_weather_claim`: forecast runs share one list, oldest forecast first. Applied to
+  production 2026-12-28.** Each US forecast run took its 900 stations at random and on its own, so the three daily runs
+  overlapped and some stations waited longer than a forecast reaches: 388 of 7,055 US stations with fish had no current
+  forecast (372 outdated, 16 never served), as a random pick predicts. The new procedure returns the stations with the
+  oldest forecast and records them in the new table `weather_claim`, so runs that start at the same time get different
+  ones. A station a provider took without saving a forecast goes to another provider first. `sp_station_weather_due` stays
+  for current-conditions providers and single-station runs. Used by the weather services since C# 11.2.0 and Java 2.1.0;
+  older versions ignore it. Tests: `unit_test@EnvdataWeather.sql` 11-16, failing before the change. Local run with 7,055
+  stations and three simultaneous sessions: 2,700 different stations a day, no forecast older than 3 days.
+
+- 2026-12-28: **New "Used by" text for CTRL `envdata` and `envmap`** in the database size rows. The seed script also moves
+  the old start text on existing rows. Applied to CTRL envionx and production.
+
+- 2026-12-28: **Database sizes for the stats page.** `dbo.DatabaseSize`, `sp_database_size_report` and
+  `fn_database_size_list` (tab "Databases and sizes" of `stats/Default.aspx`). `mssql/deploy_database_size.sql` applies
+  them to a live database; run on CTRL envionx and production.
+
+- 2026-12-26: **`dbo.sp_fish_habitat_save`: an editor without a `Users` row is recorded as an empty name, not NULL**, as the
+  original `TFishEditor` save does (caller: aspcore `NativeFishHabitatCommands`). Test: `unit_test@FishHabitat.sql` 10,
+  failing before the fix. Applied to production 2026-12-26 (the whole procedure, which was not there before).
+
 - 2026-12-24: **New MySQL database `historical` on CTRL mysql-local: 34-year archive of `envdata` water and weather.**
   `mysql/historical/script01_createTable.sql`: `station`, `water_reading` (monthly partitions to 2061), `water_reading_day`,
   `weather_day`, `station_pressure_day`, `sync_log`, all keyed by `mli`. One way: `sp_sync_envdata` upserts and never deletes;
   events copy the last 3 days hourly and everything `envdata` holds daily at 08:30. Not binlogged, so it stays on CTRL.
   Table files are in `V:\db\mysql\historical` (mounted in `mysql-local`, listed in `--innodb-directories`).
+
+- 2026-12-24: **Deleted water-body comments are removed after 30 days (envfish-droid P4-05). Applied to production
+  2026-12-29.**
+  New column `lake_comment.lake_comment_deleted_utc`, set by `sp_lake_comment_delete` and by `sp_content_report_decide`,
+  which keeps an earlier time. New `sp_lake_comment_purge(@olderThanDays = 30, @deleted OUTPUT)`: a deleted comment without
+  a time starts its days now, older ones are deleted, and waiting reports of a comment that is gone are closed (status 1,
+  `decided_by` NULL). Called by docapi 1.70.0 `DeletedCommentPurger`, so this goes first. Test:
+  `unit_test@LakeCommentPurge.sql` (6, failing before the change).
 
 - 2026-12-22: **envmap `lake_depth`: Utah re-checked, nothing new loaded.** Utah Lake (UTLAKE) and Bear Lake (BLCMP) were already loaded.
   Twenty-five more ArcGIS Hub searches by reservoir (Flaming Gorge, Strawberry, Deer Creek, Jordanelle, Utah Lake, Sevier Bridge,
@@ -205,12 +293,14 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   depth sum 517.72 m; the droplet listing matches mysql-local exactly, replication clean. Table total 699,588 rows on 29
   sources (US 315,140). The large Georgia reservoirs (Lanier etc.) have no public contour layer; only a USGS release for Randy
   Poynter Lake and a paid vendor turned up. `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Colorado checked, nothing loaded.** The Colorado GIS hub (geodata.colorado.gov) and the CPW
   hub (geodata-cpw.hub.arcgis.com) have no bathymetry, lake depth or reservoir contour layer; ArcGIS Hub searches (Colorado
   reservoir bathymetry, Blue Mesa, CPW depth) returned only the Lake Powell elevation contours (Utah and Arizona, already seen
   and not loaded). The USGS Colorado Water Science Center has surveys of single reservoirs (Clear Creek, Totten, Groundhog) as
   reports and data releases, not a statewide layer. A layer held by a water district or Reclamation (Blue Mesa, Navajo) is not
   excluded. No rows written, loader unchanged, table stays at 699,387 rows on 28 sources. `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Texas pilot (TWDB, 3 reservoirs) loaded live.**
   `load/lake_depth_load.py` gained `twdb`: the Texas Water Development Board publishes a `Shapefiles.zip` per reservoir
   survey on twdb.texas.gov (121 reservoirs have one, 115 with a contour-line shapefile; no REST service; about 25.8 GB of
@@ -232,6 +322,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   Going on to all 115 reservoirs would be a separate, larger job (about 12 GB download, the pool elevation read per
   reservoir from its outline file, a file choice per reservoir because the names differ); a rough guess is 100,000 to
   300,000 rows. `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Utah Lake loaded live.**
   `load/lake_depth_load.py` gained `utlake` ("Utah Lake Contours", feature service UtahLakeBathymetry on services2.arcgis.com,
   Mountainland Association of Governments, 239 lines, EPSG 26912; contours made from a Utah County lake DEM, so a regional
@@ -248,6 +339,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   university capstone; the lake level swings by feet, so depth is not well defined) and UPlan Map Center "Lake Powell
   Bathymetry Elevation Contours" (16,179 lines made in 2021 from a USGS DEM; the level of the DEM is unknown and the reservoir
   level varies widely). Either could be loaded if their water levels are supplied. `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Salton Sea (California) loaded live; Tennessee re-checked.**
   `load/lake_depth_load.py` gained `saltn` (California Department of Fish and Wildlife, Region 6 Salton Sea Program,
   "Bathymetric Contours (5 foot) - Salton Sea [ds386]", feature service biosds386_fnu on services2.arcgis.com, 905 lines, EPSG
@@ -263,6 +355,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   matches mysql-local exactly, replication clean. Table total 696,957 rows on 26 sources (US 312,509). Tennessee was
   re-checked: the TWRA layer is unchanged at 541 lines on four lakes, the Hub shows no other Tennessee layer, and no public TVA
   reservoir contours exist (nothing written). `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Kentucky checked, nothing loaded.** The state ArcGIS server (kygisserver.ky.gov, about 200
   map services) has no bathymetry or depth layer: its water layers are NHD waterbody outlines and streams, regulated dams, water
   utilities and the KDFWR access sites. ArcGIS Hub searches returned no Kentucky layers. The USGS bathymetry for single lakes
@@ -270,6 +363,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   public KDFWR depth layer was found. A layer held outside these services (for example by a reservoir operator) is not
   excluded. Also re-checked and skipped at the user's request: Maine (only depth points and scanned maps, as before). No rows
   written, loader unchanged, table stays at 696,071 rows on 25 sources. `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: West Virginia public fishing lakes loaded live.**
   `load/lake_depth_load.py` gained `wvdnr` ("West Virginia Public Fishing Lake Contours", layer 9 of an ArcGIS Online feature
   service on services9.arcgis.com, 53,244 lines on 72 lakes and reservoirs, EPSG 26917; found through the ArcGIS Hub
@@ -281,6 +375,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   applied with the binary log on: 53,240 rows kept (4 zero-length lines skipped, none collapsed by the unique key), WVDNR depth
   sum 366,203.42 m; the droplet's per-source listing matches mysql-local exactly, replication clean. Table total 696,071 rows
   on 25 sources (US 311,623). `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Virginia checked, nothing loaded.** The DWR ArcGIS server (Public, HUB_Layers,
   Shoreline_Data, Projects, VAFWIS folders) has no bathymetry or depth layer; its DWR_Public_Fishing_Lakes layer is shoreline
   polygons only. The VGIN services (base layers, downloads, local submittals) have none either, ArcGIS Hub searches returned no
@@ -288,6 +383,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   held by a reservoir owner (a utility or city) is not excluded. The Hub search did list a "West Virginia Public Fishing Lake
   Contours" layer, not opened. No rows written, loader unchanged, table stays at 642,831 rows on 24 sources.
   `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Delaware public ponds loaded live.**
   `load/lake_depth_load.py` gained `dnrec` (DNREC Division of Fish and Wildlife "State of Delaware Pond Maps for public
   fishing", layer 5 "Bathymetry" of the Hydrology/DE_Public_Ponds MapServer on enterprise.firstmap.delaware.gov, 769 lines on
@@ -301,39 +397,46 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   read, 8 identical Raccoon Pond lines collapsed by the unique key, DNREC 760 rows (depth sum 843.45 m); the droplet's
   per-source listing matches mysql-local exactly, replication clean. Table total 642,831 rows on 24 sources (US 258,383).
   `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Nunavut checked, nothing loaded.** ArcGIS Hub searches for Nunavut bathymetry, lake depth
   and Baker Lake returned no Nunavut layers, and a web search found no Government of Nunavut lake depth dataset (the only
   Nunavut hit was a GEBCO seafloor contour shapefile for Frobisher Bay). The Nunavut government's own data pages were not
   opened, so a layer held only there, or a federal survey of a single lake, is not excluded. No rows written, loader
   unchanged, table stays at 642,071 rows on 23 sources. `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Northwest Territories checked, nothing loaded.** ArcGIS Hub searches for NWT bathymetry,
   Great Slave Lake, Great Bear Lake and Yellowknife depths returned no NWT layers, and a web search found no NWT government
   depth dataset (only the 1:1,000,000 land contours of the 2002 NWT digital atlas). The NWT Centre for Geomatics site was not
   opened directly, so a layer held only there, or a Canadian Hydrographic Service chart, is not excluded. No rows written,
   loader unchanged, table stays at 642,071 rows on 23 sources. `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Yukon checked, nothing loaded.** A Yukon Environment document on open.yukon.ca says the
   Yukon bathymetry maps (1970s-80s surveys, contours hand-interpolated from as few as a dozen points) were removed from
   distribution for poor accuracy; Carleton's GIS library lists Yukon lake bathymetry as scanned maps only; GeoYukon
   Waterbodies - 1M is an outline with no depths. The open data portal's own search returned a 404 from the browser, so a
   current layer there is not excluded. No rows written, loader unchanged, table stays at 642,071 rows on 23 sources.
   `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Prince Edward Island checked, nothing loaded.** The ArcGIS Hub search for PEI
   bathymetry, pond bathymetry and lake depth returned no PEI layers; the province's published contour layers (2 m and 10 m)
   are land elevation. The provincial open data portal could not be opened from the browser, so a layer held only there is
   not excluded. Labrador was covered by the Newfoundland and Labrador check. No rows written, loader unchanged, table stays
   at 642,071 rows on 23 sources. `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Newfoundland and Labrador checked, nothing loaded.** The province's FFA GeoHub has no
   bathymetry, lake depth or pond depth layer (its FAL Land Cover layer has lake and pond shorelines only). The bathymetry
   that exists is offshore (federal Newfoundland-Labrador shelves compilation, CPAWS-NL layer). Pond surveys exist only as
   single reports or papers (Five Mile Pond West 1973, Tipping's Pond), not contour files. A layer held outside GeoHub (for
   example by the Inland Fish and Wildlife Division) cannot be fully excluded. No rows written, loader unchanged, table stays
   at 642,071 rows on 23 sources. `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Rhode Island and Maine checked, nothing loaded.** Rhode Island: RIDEM publishes
   pond bathymetry only as PDFs, its Topo_Contours layer is land elevation, and the RIGIS server returned no service listing,
   so a hidden layer cannot be fully excluded. Maine: the MaineDEP Lakes Data MapServer (layer 2 "Depth Points") has 147,755
   sounding points (DEPTHM, DEPTHF, MIDAS) digitized from IFW depth maps, which are per-lake scanned PDFs; these are points,
   not contours, and `lake_depth` has only `line` and `area` kinds, so they were skipped (a point kind would need a schema
   decision). No rows written, loader unchanged, table stays at 642,071 rows on 23 sources. `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Lake Champlain (approximate contours) loaded live.**
   `load/lake_depth_load.py` gained `champ` ("LakeChamplain_bathymetry_approximated_contours", layer 8 of the
   Bathymetry_Hydrology_WFL1 feature service on ArcGIS Online, publisher account `dcohn_limno`, 7,163 lines, EPSG 3857).
@@ -350,6 +453,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   clean. Table total 642,071 rows on 23 sources. Also checked and not loaded: New York (no statewide or DEC layer; only
   per-reservoir USGS releases for New York City reservoirs with no contour files) and the rest of Vermont (no layer; VCGI's
   bathymetry is a vector tile layer, not opened). `doc/lake_depth.md` updated.
+
 - 2026-12-22: **envmap `lake_depth`: Massachusetts inland lakes loaded live.**
   `load/lake_depth_load.py` gained `madfw` (MassWildlife / MassGIS "Inland Bathymetry", DFWBATHY_ARC, feature service
   MassWildlife_Inland_Bathymetry layer 0 on arcgisserver.digital.mass.gov, 27,989 lines, EPSG 26986; the shapefile download is
@@ -362,6 +466,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   at depth 0. Tested in a throwaway database (0 invalid shapes, positions inside Massachusetts, reload idempotent), then
   applied with the binary log on: MADFW 19,369 rows (depth sum 96,348.07 m), mysql-local and the droplet match,
   replication clean. Table total 635,941 rows on 22 sources. `doc/lake_depth.md` updated with the source.
+
 - 2026-12-22: **envmap `lake_depth`: Pennsylvania state park lakes loaded live.**
   `load/lake_depth_load.py` gained `padcnr` (Pennsylvania DCNR "State Park Lakes Depth (Ft)",
   StateParkLakesBathymetryPolygons MapServer layer 0 on maps.dcnr.pa.gov, 980 polygons in 49 state parks, EPSG 3857): state
@@ -374,6 +479,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   positions inside Pennsylvania, reload idempotent), then applied with the binary log on: PADCNR 976 rows (depth sum
   4,734.88 m), mysql-local and the droplet match, replication clean. Table total 616,572 rows on 21 sources.
   `doc/lake_depth.md` updated with the source and the band rule.
+
 - 2026-12-22: **envmap `lake_depth`: Ohio inland lakes loaded live.**
   `load/lake_depth_load.py` gained `ohdow` (Ohio DNR Division of Wildlife "Lake Bathymetry", DOW_Lakes_Bathymetry
   MapServer layer 0 on gis.ohiodnr.gov, 2,809 contour lines on 134 lakes, EPSG 3857). `DEPTH` is a negative whole number
@@ -386,6 +492,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   mysql-local, it caught up (545 s behind to 0) and both threads run. Table total 615,596 rows on 20 sources. Also
   checked and not loaded: New Brunswick (the Contours layer is empty; only depth points and a raster) and Nova Scotia
   (lake maps are PDFs).
+
 - 2026-12-22: **envmap `lake_depth`: Michigan inland lakes loaded live.**
   `load/lake_depth_load.py` gained `midnr` (Michigan DNR Institute for Fisheries Research "Michigan Inland Lake Contours",
   DNRHydrologyOPENDATA FeatureServer layer 1, 25,492 lines, EPSG 3078; 2,166 lake keys / 1,522 names). The layer gives
@@ -399,6 +506,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   droplet match, replication clean. Table total 612,787 rows on 19 sources. Saskatchewan and Manitoba were checked and
   not loaded: Saskatchewan's only vector set (Qu'Appelle 2008) is land elevation, Manitoba's contours exist only as
   vector tiles without a depth on each line. `doc/lake_depth.md` updated with the source and the range rule.
+
 - 2026-12-22: **envmap `lake_depth`: Alberta loaded live; `doc/lake_depth.md` written.**
   `load/lake_depth_load.py` gained `abags` (Alberta Geological Survey / AER "Alberta Lake Bathymetry", the hosted feature
   layer behind ags.aer.ca "Lake Bathymetry Data": 3,375 contour lines on 166 lake names, 169 lakes in the dataset, the layer's
@@ -409,6 +517,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   34,728.74 m), mysql-local and the droplet match, replication clean. Table total 587,295 rows on 18 sources.
   New `doc/lake_depth.md` describes how the isolines are stored and drawn: columns, line versus area rows, SRID 4326
   latitude-longitude axis order and GeoJSON output, units and assumptions, the bounding-box query, the sources and known limits.
+
 - 2026-12-22: **envmap `lake_depth`: Alaska (50 Anchorage-area lakes) loaded live.**
   `load/lake_depth_load.py` gained `akadfg` (ADF&G "Lake_Bathymetry" MapServer layer 1 on gis.adfg.alaska.gov, 998 depth
   polygons on 50 lakes around Anchorage / JBER, Alaska Albers): a small subset, not statewide. The DNR "LakeBathymetry"
@@ -419,6 +528,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   a shape that would vanish keeps its outline); 11 polygons under about 0.1 m2 are skipped. Tested in a throwaway
   database (0 invalid shapes, reload idempotent), then applied with the binary log on: AKADFG 987 rows (depth sum
   3,228.47 m), mysql-local and the droplet match, replication clean.
+
 - 2026-12-22: **envmap `lake_depth`: Montana loaded live.**
   `load/lake_depth_load.py` gained `mtfwp` (Montana FWP "Lakes Bathymetry" on fwp-gis.mt.gov, hydrography MapServer layer 4,
   25,512 lines of Bureau of Reclamation, FWP and DEQ surveys, EPSG 3857; the server needs pages of 125 lines or fewer).
@@ -427,6 +537,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   `GLOBALID`, no year (the date fields are record dates). 1 line unusable, 959 lake numbers under 704 names. Tested in a
   throwaway database (0 invalid shapes, reload idempotent), then applied with the binary log on: MTFWP 25,511 rows (depth
   sum 331,192.86 m), mysql-local and the droplet match, replication clean.
+
 - 2026-12-22: **envmap `lake_depth`: Cook County, Illinois loaded live.**
   `load/lake_depth_load.py` gained `cookil` (Cook County GIS "bathmetrySurveyData" MapServer, layer 4 = 1 ft contours,
   60,131 lines on 175 survey lake numbers / 193 names, EPSG 3435). `Depth` is in feet, 0 = shoreline (8,452 lines);
@@ -434,17 +545,20 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   Includes river reaches ("DES PLAINES RIVER REACH nn"). The 2 ft layer 0 is not loaded (all its BathIDs are in layer 4)
   and neither is the shoreline layer 1. Tested in a throwaway database (0 invalid shapes, reload idempotent), then applied
   with the binary log on: COOKIL 60,131 rows (depth sum 108,601.54 m), mysql-local and the droplet match, replication clean.
+
 - 2026-12-22: **envmap `lake_depth`: Florida (35 LAKEWATCH lakes) loaded live.**
   `load/lake_depth_load.py` gained `fllw` (UF/IFAS LAKEWATCH "Florida Lake Contours" subset on Florida GIO, layer 1, 489
   lines on 35 lakes, EPSG 4326): not a statewide set. `CONTOUR` is the depth, 0 = shoreline; the layer states no unit and
   FEET is assumed (depths 0 to 55), so verify before relying on it. `NAME` carries the county ("Lake Brooklyn Clay") and
   is stored whole; no lake number, no year. Tested in a throwaway database (0 invalid shapes, reload idempotent), then
   applied with the binary log on: FLLW 489 rows (depth sum 1,768.64 m), mysql-local and the droplet match.
+
 - 2026-12-22: **envmap `lake_depth`: Nebraska loaded live.**
   `load/lake_depth_load.py` gained `ngpc` (Nebraska Game and Parks "Lake Contours", layer 0 "Depth (ft)", 6,143 lines on 155
   lake names, Web Mercator; `Depth` in feet, 0 = shoreline; 2 lines have no name; no lake number, no year). Tested in a
   throwaway database (0 invalid shapes, reload idempotent), then applied with the binary log on: NGPC 6,143 rows (depth sum
   26,374.08 m); mysql-local and the droplet match (the droplet needed about 30 s to catch up), replication 0 s behind.
+
 - 2026-12-22: **envmap `lake_depth`: North Dakota loaded live.**
   `load/lake_depth_load.py` gained `ndgnf` (North Dakota Game and Fish map service `GNF_LakeContoursCached`: layer 0, 4,765
   lines on 270 lakes, and layer 4, Lake Sakakawea, 45 lines; depth in feet from `CONTOUR`, 0 = shoreline; ref = the 3-digit
@@ -453,11 +567,13 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   parts of the simplified multi-part lines are dropped (they made 24 Sakakawea lines invalid in MySQL). Tested in a
   throwaway database (0 invalid shapes, reload idempotent), then applied with the binary log on: NDGNF 4,810 rows (depth sum
   18,012.10 m), mysql-local and the droplet match, replication 2 s behind.
+
 - 2026-12-22: **envmap `lake_depth`: Tennessee (four TWRA lakes) loaded live.**
   `load/lake_depth_load.py` gained `twra` (TWRA "Lake Bathymetry Contours", `BathymetryLines`, 541 lines, EPSG 4326): only
   Laurel Hill, Shellcracker, Woodhaven and New Lake, not a statewide set. `Name` is `<n>ft` (feet) or `Shoreline` (0);
   no lake number, no year. Tested in a throwaway database (0 invalid shapes, reload idempotent), then applied with the
   binary log on: TWRA 541 rows (depth sum 1,737.18 m), mysql-local and the droplet match, replication 2 s behind.
+
 - 2026-12-22: **envmap `lake_depth`: New Jersey and New Hampshire loaded live.**
   `load/lake_depth_load.py` gained `njdep` (NJ DEP "Lake Bathymetry Contours in New Jersey", 1,492 lines, 88 water-body
   names, metres, EPSG 3424, year from `DATESAMP`, id = `GLOBALID`, no lake number; the layer is ~310 MB of geometry) and
@@ -465,6 +581,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   SHORELINE kept, 2 CLOSURE / TRIBUTARY lines skipped; ref = `au_id`, no year). Both tested in a throwaway database (0
   invalid shapes, reload idempotent), then applied with the binary log on. Live rows: NJDEP 1,492, NHDES 9,239 (43
   identical lines merged); mysql-local and the droplet match, replication 0-1 s behind.
+
 - 2026-12-22: **envmap `lake_depth`: Ontario, Indiana, Connecticut, Washington, British Columbia, Great Lakes and Quebec loaded live.**
   `load/lake_depth_load.py` gained eight sources: `lio` (Ontario LIO bathymetry, `LIOBATH`), `indnr` (`INDNR`), `ctdeep`
   (`CTDEEP`, island and marsh arcs skipped), `ecywa` (`ECYWA`), `bcfish` (`BCFISH`, depth bands as `area` rows with NULL
@@ -476,6 +593,7 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   BCFISH 122, CTDEEP 7,089, ECYWA 2,776, GBLQ 41,903, INDNR 10,255, LIOBATH 251,043, MNDNR 45,700, NOAAGL 115,690.
   `lake_id` is still NULL on every row (matching to water bodies not done); the country split of the Great Lakes is a
   nearest-land heuristic; hash source ids mean a changed re-release adds rows beside the old ones.
+
 - 2026-12-21: **envmap `lake_depth`: depth contours of lakes (US + Canada), first source Minnesota DNR.**
   New envmap-only table `lake_depth` (one row per contour line or depth band; `depth_m` in metres, `lake_id` NULL until
   matched, `depth_lake_ref` = the source's own lake number, unique per `depth_source` + `depth_source_id`).
@@ -492,6 +610,130 @@ Split out of `AGENTS.md` for readability. Newest entries first.
   for a same-state lake that has a zone; otherwise the river end keeps its own. Elevation copy unchanged.
   Tests: `unit_test@TributaryZoneTrigger.sql` (4; 1-3 failed before the fix). Applied on CTRL and production.
 
+- 2026-12-16: **Account deletion requests and content reports (envfish-droid P4-04). Not applied to production.**
+  New `dbo.account_deletion` with `sp_account_deletion_request` (disables the account at once and queues it) and
+  `sp_account_deletion_complete` (admin only, within 30 days: private data erased, shared catches and live comments kept,
+  the `Users` row kept as "Deleted user"), read by `fn_account_deletion_list`. New `dbo.content_report` with
+  `sp_content_report_add` (20 per account per UTC day) / `sp_content_report_decide` (admin: remove or keep), read by
+  `fn_content_report_queue`. `sp_add_catch_memo` keeps a catch log private once an admin removed it. Tests:
+  `unit_test@AccountDeletion.sql` (7), `unit_test@ContentReport.sql` (6).
+  Added 2026-12-22: a sign-in stays valid after the account is deleted, so an open browser could still post. New
+  `fn_user_is_deleted`, asked by every procedure a user saves through (catch logs, photos, clones, spots, follows, likes,
+  comments, reports, messages, blocks, species suggestions, e-mail change, profile) and by `can_edit` of
+  `fn_catch_memo_get`, which docapi checks before an edit. No new result codes. Test: `unit_test@DeletedAccountWrites.sql`
+  (5, failing before the fix).
+
+- 2026-12-22: **MySQL `envmap.lake_depth.lake_id` for Ontario (LIOBATH)**. New `load/lake_depth_link.py` matches the
+  contours to `Lake_Shape` outlines by place (the source has no lake name or number) and writes
+  `ENVMAP_WRITE_lake_depth_link_liobath.sql`: 212,206 of 251,043 contours, 3,038 water bodies. 38,837 stay NULL: no
+  outline, or more than one water body shows the contour (Georgian Bay and other bays inside Lake Huron / Ontario), because
+  `fn_lake_depth_geojson` hides a contour linked to another id. **`sp_merge_lakes` now moves the links** (`depths` in its
+  result); without it a merge would hide the merged water body's contours. Test: `unit_test@EnvmapWrite.sql` 14 (failing
+  before the fix). On a copy, all 7,673 outlines near a contour answer the same as before, except Lake of the Isles (141 -> 300
+  contours). Order: `sp_merge_lakes`, then the link script. Applied to CTRL and production 2026-12-22.
+
+- 2026-12-22: **MySQL `envmap.fn_lake_depth_geojson(lake, detail, limit)`** — the depth contours (`lake_depth`) of one
+  water body as a GeoJSON FeatureCollection, for the map of `Resources/wfRiverViewer.aspx` (through envmap 0.6.0 and
+  docapi 1.68.0). `lake_depth.lake_id` is NULL on every row, so the contours are found inside the `Lake_Shape` outline;
+  the shoreline (0 m) is left out, one source per lake (most depth levels), longest contours first up to `limit`, and an
+  outline over 2 degrees (the Great Lakes) answers no features with `truncated`. Opeepeesway Lake: 24 contours in
+  0.15 s; Lake Nipissing (4,354 candidates): 1.6 s at limit 300. Includes the `lake_depth` table definition, the same text
+  as on CTRL. Tests: `unit_test@EnvmapLakeDepthRead.sql` (6, failing before the function); all envmap tests 58 PASS.
+  Applied to CTRL and production 2026-12-22.
+
+- 2026-12-22: **`dbo.SessionHandler` deadlocks (docapi "SQL ip-block query failed", 534 victims in 3 days).** The insert of
+  every new visitor fired `trg_UpdateGlobalConfig`, which recounted the whole table (570k rows, parallel plan) while the
+  insert held its locks; at the same time each ban check (`dbo.IsIpBanned`) scanned the same table, because its filtered
+  index is used only if the query says `ip4 <> ''`. Each held the page the other wanted. Now the trigger adds the number
+  of inserted visitors and reads nothing; `IsIpBanned`, `spPersistIpBan`, `spRegisterPageHit` and
+  `fn_SessionHandlerTodayConsumedPages` seek; `spPersistIpBan` locks rows in the same order as `spRegisterPageHit`.
+  FORCESEEK in the first two because production has AUTO_UPDATE_STATISTICS off and statistics from May 2026.
+  One visible difference: the footer counter no longer drops when old SessionHandler rows are deleted.
+  Test-first: `unit_test@SessionHandlerSeek.sql` (8 tests, 7 failed before) and
+  `UNIT_TESTS/concurrency/SessionHandlerDeadlocks.ps1` (many sessions, 569k rows: 19 deadlocks before, 0 after; median
+  ban check 1005 ms before, about 1 ms after); full run 814 PASS, 0 FAIL. Applied to CTRL and production 2026-12-22.
+
+- 2026-12-19: **`dbo.fn_lake_regulations_viewer_json`** — everything one view of the website's
+  `Resources/wfRiverViewRegulations.aspx` (the Regulations tab) read with up to four queries (fn_river_view_regulations,
+  the page's vw_lake + states header fallback, the first fn_GetAllLakeZones zone, fn_lake_regulation_view_rules) as one
+  JSON document, the same for every viewer, for docapi 1.67.0 `GET /api/v1/river/regulations/{guid}`, so the page runs
+  no SQL itself. `header` / `first_zone` are only filled when the fn_river_view_regulations row is missing, as the page
+  did. Existing objects only underneath; no schema change. Test-first: `unit_test@LakeRegulationsViewerJson.sql`
+  (4 tests) failed with the function missing, then passed; full run 806 PASS, 0 FAIL.
+
+- 2026-12-19: **`dbo.fn_lake_fishing_viewer_json`** — everything one view of the website's
+  `Resources/wfRiverViewFishing.aspx` (the Fishing tab and its Catch Log) read with 3 queries plus 3 per memo
+  (fn_river_view_fishing, the Regulations-tab check, fn_catch_memo_pending_clone_id, fn_catch_memo_list, and per memo
+  fn_catch_memo_photo_gallery without bytes, fn_catch_memo_comment_list and the species' fn_edit_fish_general hover
+  card) as one JSON document for one viewer, for docapi 1.66.0 `GET /api/v1/river/fishing/{guid}`, so the page runs
+  no SQL itself. The visibility rules stay in the existing functions (guests: no positions, no private memos, one
+  photo per memo). Photos keep coming from `dbo.fn_catch_memo_photo_handler` (docapi `/river/catch-photo`). Existing
+  objects only underneath; no schema change. Test-first: `unit_test@LakeFishingViewerJson.sql` (5 tests) failed with
+  the function missing, then passed; full run 802 PASS, 0 FAIL.
+
+- 2026-12-19: **`dbo.fn_fish_viewer_json`** — everything one view of the website's `Resources/wfFishViewer.aspx`
+  read with eight queries (fn_edit_fish_general, the fn_fish_image_gallery ids without bytes, the fn_fish_document
+  check, the fn_read_fish_edit_list habitat row, vw_read_fish_zoo, vw_read_fish_spawn, fn_fish_spawn,
+  vw_editor_fish_food) as one JSON document, for docapi 1.65.0 `GET /api/v1/fish/viewer/{guid}`, so the page runs no
+  SQL itself. Photos keep coming from `dbo.fn_fish_image_handler` (docapi `/fish/photo`). Existing objects only
+  underneath; no schema change. Test-first: `unit_test@FishViewerJson.sql` (5 tests); full run 797 PASS, 0 FAIL.
+
+- 2026-12-19: **`dbo.fn_lake_viewer_json` and `dbo.fn_lake_image_pic`** — everything one view of the website's
+  `Resources/wfRiverViewer.aspx` read with ~30 queries (fn_lake_view_info's XML, the vw_lake source/mouth row, the
+  Regulations-tab check, through river / lakes, catch positions the viewer may see, stations, photos without bytes,
+  the water body's own rules, tributaries, close-by waters, fish chips with each species' hover card) as one JSON
+  document, and one lake photo's bytes, for docapi 1.64.0 `GET /api/v1/river/viewer/{guid}` and
+  `/river/photo/{imageId}`, so the page runs no SQL itself. Existing objects only underneath; no schema change.
+  Photos on the same stamp come newest id first, as the page showed them (TEST 3 covers it, written failing first).
+  Test-first: `unit_test@LakeViewerJson.sql` (7 tests) failed with the functions missing, then passed; full run
+  792 PASS, 0 FAIL.
+
+- 2026-12-19: **`dbo.fn_fish_species_list_json` and `dbo.fn_fish_species_search_json`** — the website's
+  `Editor/FishList.aspx` grid (`fn_get_fish_list_type` + a `fish_image` EXISTS) and its search box (`SearchFishList`)
+  as `{"items":[{num, fish_name, fish_latin, fish_id, has_image}]}`, for docapi 1.63.0 `GET /api/v1/fish/list` and
+  `/fish/list/search`, so the page runs no SQL itself. Test-first: `unit_test@FishSpeciesListJson.sql` (6 tests)
+  failed with the functions missing, then passed; full run 785 PASS, 0 FAIL.
+
+- 2026-12-17: **Unit tests: 0 failures (769 PASS); `fn_river_list` / `fn_river_sym` fast.** `fn_river_list` and `fn_river_sym` pick the ids from `lake` + `Tributaries` first and read `vw_lake` for
+  the page only (a grid page: 25-30 s -> under 0.5 s on production through docapi); `fn_river_list` numbers rows by
+  name, so its pages no longer repeat or skip rows (was `ORDER BY (SELECT 1)`; also fixes the `RscRiverList` pager).
+  The water-list JSON wrappers are `WITH INLINE = OFF` (inlined they took 25 s), `fn_water_list_near_json` pre-filters
+  through `IDX_Tributaries_XY` (92 s -> 0.3 s). New tests: `unit_test@WaterList.sql` TEST 7-9 (TEST 8 failed first).
+  The 15 old failures were test fixtures, not code: they borrowed `TOP 1` rows (lake, lake_fish, fish_location,
+  station) that a fresh database does not have, or left out `sid` (no IDENTITY in the schema script; production has
+  one). Each now builds its own rows: CatchMemo 43-45, UserFollow 1-3, UserSpot 1, EnvForecast 2, EnvProbability 2,
+  EnvHandOver 1, MapLocation 1-7, LakeViewInfo 3; the three env files got `SET QUOTED_IDENTIFIER ON`.
+  `unit_test@FishReasoningJson.sql` was deleted: it tested `dbo.fn_fish_reasoning_json`, removed when
+  `env.fn_fish_reasoning_json` replaced it (covered by FlowFactor, MoonGate, PressureFactor). The schema script was not
+  weakened to make a test pass: the tests give every NOT NULL value. Production differs from the script (production
+  allows NULL in `WaterStation.lat/lon/country/locDesc/locName`, has IDENTITY on `WaterStation.sid`); the script stays
+  the reference. All applied to local, CTRL and production.
+- 2026-12-17: **Water list of `Editor/WindshieldListCA.aspx` as JSON functions, for docapi 1.58.0.** New in
+  `script02_Funct.sql`: `fn_water_list_letters_json(@country, @state, @locType)` (wraps `fn_river_sym`),
+  `fn_water_list_json(@country, @state, @locType, @letter, @page)` (wraps `fn_river_list`),
+  `fn_water_list_search_json(@search)` (wraps `SearchLakeList`), `fn_water_list_near_json(@lat, @lon, @radius_km)` (was
+  the page's own query on `vw_lake`) and `fn_lake_last_edited_json()` (was `SELECT TOP 1 … FROM lake ORDER BY stamp`
+  in the page). Called by docapi `WaterListController` (`/api/v1/river/list*`, cached in memory; no expiry since docapi 1.58.1), so the page reads
+  no SQL Server. Lists are always arrays (`[]`, never NULL). Tests: new `unit_test@WaterList.sql` (6; all failed
+  first, pass now). Applied 2026-12-17 to local, CTRL and production.
+- 2026-12-17: **`fn_default_latest_catch_json`: photo bytes only when the photo has no id.** The home page "Latest
+  Catch" card (FishTracker `Default.aspx.cs` `_Default.LoadLatestCatch`) shows its photo through
+  `Editor/HandlerImage.ashx?catchphoto=<id>`, yet the function always embedded `catch_memo_photo_pic` as base64:
+  ~313K chars (~626 KB NVARCHAR) per home page view, of which the page used ~1K -- 0.5-3 s on the wire to WinHost.
+  Now `catch_memo_photo_pic` is filled only when the chosen photo has no `catch_memo_photo_id` (still present, as
+  null, otherwise); every other field and the selection rules are unchanged. Tests: new
+  `unit_test@DefaultLatestCatch.sql` (3; TEST 1-2 failed first, all pass now); CatchMemo TEST 40 now expects the id
+  without bytes. Full run: no new failures (the existing EnvForecast / CatchMemo 43-44 failures are unchanged).
+  Applied 2026-12-17 to local envionx, CTRL envionx and production (WinHost s31 `DB_111487_fish`) with the same
+  definition; production result 312,907 -> 1,077 chars, ~300-650 ms -> ~80 ms per call, card fields identical.
+- 2026-12-16: **Regulations: country level + `reg_level`.** `fn_lake_regulation_editor_rules` and
+  `fn_lake_regulation_view_rules` also return country-wide rules (Lake_id, zone_id and state NULL) of the water body's
+  country (source country, else mouth country); the view function keeps the species filter for them, as for zone and
+  province rules. Both return `reg_level` (1 water body, 2 zone, 3 province/state, 4 country), which the editor and the
+  public Regulations tab group by, every level shown with "no rules" when empty. Tests `unit_test@RegulationLevels.sql`
+  (5; all failed before the change). Applied to CTRL envionx 2026-12-16; not on production. CTRL holds no country-wide
+  rules yet, and none for Alberta. Unrelated failures in the same run (CatchMemo 44, Env*, MapLocation, UserFollow,
+  UserSpot, FishReasoningJson) are already on main.
 - 2026-12-15: **envmap `park`: the rest of PAD-US 4.1 (Easement, Designation, Proclamation, Marine).**
   `park_load.py padus --class easement|designation|proclamation|marine|rest` reads USGS's public combined PAD-US 4.1
   feature service on ArcGIS Online (`Protection_Mechanism_Category_PADUS`, all five classes in one layer, FeatClass
@@ -904,15 +1146,15 @@ Added read-only fn_portal_footer_counter for FishFind.PortalServices.SqlPortalFo
 
 ## 2026-12-01 — staged native fish-assignment editor
 
-Added reusable vw_lake_fish_assignment for the full editor's replacement/history/owned-delete behavior, reusing unchanged spAddFish for suggestions. Reconciled source lake_fish.sid to verified deployed IDENTITY(1,1) NOT NULL; no live ALTER. Six failing-first regressions pass; fresh suite has 740 PASS and the same 15 baseline failures. Core has 624 passing checks plus 16 original-handler localhost checks. Production is unchanged. See mssql/LAKE_FISH_EDITOR_CONTRACTS.md.
+Added reusable vw_lake_fish_assignment for the full editor's replacement/history/owned-delete behavior, reusing unchanged spAddFish for suggestions. Reconciled source lake_fish.sid to verified deployed IDENTITY(1,1) NOT NULL; no live ALTER. Six failing-first regressions pass; fresh suite has 740 PASS and the same 15 baseline failures. Core has 624 passing checks plus 16 original-handler localhost checks. The view was **applied to production 2026-12-28**. See mssql/LAKE_FISH_EDITOR_CONTRACTS.md.
 
 ## 2026-12-01 — staged native water-body photo editor
 
-Added reusable vw_lake_image for native photo listing/count/owner-checked reads and deletion. Uploads reuse sp_add_lake_image unchanged. Four failing-first transaction tests pass; fresh suite has 734 PASS and the same 15 baseline failures. Core image fixtures match compiled legacy byte-for-byte. Local install only; no production deployment. See mssql/LAKE_PHOTO_EDITOR_CONTRACTS.md.
+Added reusable vw_lake_image for native photo listing/count/owner-checked reads and deletion. Uploads reuse sp_add_lake_image unchanged. Four failing-first transaction tests pass; fresh suite has 734 PASS and the same 15 baseline failures. Core image fixtures match compiled legacy byte-for-byte. The view was **applied to production 2026-12-29**. See mssql/LAKE_PHOTO_EDITOR_CONTRACTS.md.
 
 ## 2026-12-01 — staged native water-body description save
 
-Added sp_lake_description_save for Core NativeLakeDescriptionCommands, preserving legacy ordered blocks, station assignments, live NoFish guard, secondary-ID warning and existing finalization. Eight failing-first rollback-only regressions pass; fresh suite has 730 PASS and the same 15 baseline failures. Local install/testing only; production is unchanged. See mssql/LAKE_DESCRIPTION_EDITOR_CONTRACTS.md.
+Added sp_lake_description_save for Core NativeLakeDescriptionCommands, preserving legacy ordered blocks, station assignments, live NoFish guard, secondary-ID warning and existing finalization. Eight failing-first rollback-only regressions pass; fresh suite has 730 PASS and the same 15 baseline failures. The procedure was **applied to production 2026-12-29**. See mssql/LAKE_DESCRIPTION_EDITOR_CONTRACTS.md.
 
 - 2026-12-01: Added the native habitat editor save contract, reusing sp_update_interval and
   preserving TFishEditor field/rule scope, display-name audit and best-effort save phases.
@@ -935,7 +1177,7 @@ Added sp_lake_description_save for Core NativeLakeDescriptionCommands, preservin
   sp_add_tributary without changing its reciprocal rules. Savepoint rollback covers forward rows
   and trigger effects; delete retains the legacy visibility/side guard. Eight regressions fail
   first and pass afterward. Fresh-schema suite: 713 PASS and the same 15 baseline failures.
-  See mssql/TRIBUTARY_EDITOR_CONTRACTS.md. No production deployment or table changes.
+  See mssql/TRIBUTARY_EDITOR_CONTRACTS.md. No table changes. Applied to production 2026-12-28.
 
 - 2026-11-30: **MySQL news: `sp_MergeLakes(merged lake, survivor)`, the news half of a lake merge**
   (`mysql/script02_Proc.sql`; called by hand from the Winhost control panel). Same name and argument order as the
@@ -2828,7 +3070,3 @@ Added sp_lake_description_save for Core NativeLakeDescriptionCommands, preservin
   (no schema change). 4 tests, each isolated in its own `BEGIN TRAN…ROLLBACK TRAN…GO` block with its
   own fixture (slot-1 news returned with title/source; slots 2 & 3 also matched; unpublished excluded
   and unrelated fish empty; capped at 10 rows, newest by `news_stamp` kept). All pass via `autorun.bat`.
-
-## 2026-12-28 (database sizes)
-
-`dbo.DatabaseSize`, `sp_database_size_report`, `fn_database_size_list` for the stats page "Databases and sizes" tab; live databases: run `mssql/deploy_database_size.sql`. Applied on CTRL envionx only.

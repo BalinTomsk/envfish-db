@@ -858,6 +858,8 @@ GO
 --                   and adds fish_location for its stations; a shared one keeps the survivor's row; lake_bytefish follows
 --   Lake_State    : a month the survivor has keeps its values and fills NULLs; other months move
 --   Lake.line_m   : the larger of the two (gen_line_m.py later sets it from envmap's merged shapes)
+--   user_follow   : followers of the merged row follow the survivor; an account that follows both keeps one row, with the
+--                   earlier date
 --   other tables  : WaterStation, spot, fish_spot, user_spot, catch_memo, lake_comment, catch_pending_fish, zone_regulations,
 --                   regulations, fish_record, fish_Rule, lake_image (duplicates of a survivor row are dropped where a
 --                   unique key would refuse them)
@@ -1062,6 +1064,15 @@ BEGIN TRY
     UPDATE dbo.fish_Rule          SET lake_id = @toLake                    WHERE lake_id = @fromLake;
     UPDATE dbo.lake_image         SET lake_image_ownerid = @toLake         WHERE lake_image_ownerid = @fromLake;
     -- unique keys that include the lake: drop the merged row's duplicates of a survivor row, move the rest
+    UPDATE k SET user_follow_created = f.user_follow_created
+      FROM dbo.user_follow k
+      JOIN dbo.user_follow f ON f.user_follow_userid = k.user_follow_userid AND f.user_follow_kind = 1 AND f.user_follow_target = @fromLake
+     WHERE k.user_follow_kind = 1 AND k.user_follow_target = @toLake AND f.user_follow_created < k.user_follow_created;
+    DELETE f FROM dbo.user_follow f
+     WHERE f.user_follow_kind = 1 AND f.user_follow_target = @fromLake
+       AND EXISTS (SELECT 1 FROM dbo.user_follow k WHERE k.user_follow_userid = f.user_follow_userid
+                                                     AND k.user_follow_kind = 1 AND k.user_follow_target = @toLake);
+    UPDATE dbo.user_follow SET user_follow_target = @toLake WHERE user_follow_kind = 1 AND user_follow_target = @fromLake;
     DELETE r FROM dbo.fish_record r
      WHERE r.lake_id = @fromLake
        AND EXISTS (SELECT 1 FROM dbo.fish_record k WHERE k.lake_id = @toLake AND k.fish_id = r.fish_id AND k.stamp = r.stamp);
@@ -1174,7 +1185,8 @@ BEGIN
     BEGIN TRY
         DECLARE @userName varchar(128)='system';
         IF @editor IS NOT NULL AND @editor<>'00000000-0000-0000-0000-000000000000'
-            SET @userName=(SELECT TOP 1 userName FROM dbo.Users WHERE id=@editor);
+            -- GetSingleString answered an unknown account with an empty name.
+            SET @userName=ISNULL((SELECT TOP 1 userName FROM dbo.Users WHERE id=@editor),'');
         UPDATE dbo.fish_Rule SET habitat=ISNULL(TRY_CONVERT(int,JSON_VALUE(@body,'$.habitat')),0),
             feedsOver=ISNULL(TRY_CONVERT(int,JSON_VALUE(@body,'$.feedsOver')),0),
             react_color=ISNULL(TRY_CONVERT(int,JSON_VALUE(@body,'$.reactColor')),0),
@@ -3195,11 +3207,18 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'spPersistIpBan' AND type =
     DROP PROCEDURE dbo.spPersistIpBan
 GO
 
+-- Called by FishTracker Global.asax.cs PersistIpBan. ip4 <> '' lets the filtered indexes be used (see dbo.IsIpBanned);
+-- baned IN (0, 1) is every row, stated so that IX_SessionHandler_Baned_Ip4 (baned, ip4) is seeked twice, not scanned.
+-- FORCESEEK: see dbo.IsIpBanned.
+-- The rows are found first and updated by id, so this locks the table row before the index row, as spRegisterPageHit
+-- does. In one statement it locked them the other way round, and a ban deadlocked with a page hit of the same IP.
 CREATE PROCEDURE [dbo].spPersistIpBan (@counterPage int, @agent nvarchar(255), @host nvarchar(255), @ip4 varchar(15), @startPage nvarchar(255), @baned bit, @id uniqueidentifier)
 AS
 SET NOCOUNT ON
 	BEGIN TRY 
-	 UPDATE SessionHandler SET counterPage = @counterPage, userAgent = @agent, host = @host, baned = 1 WHERE (@ip4 <> '' AND ip4 = @ip4)
+	 DECLARE @rows TABLE (id uniqueidentifier NOT NULL PRIMARY KEY)
+	 INSERT INTO @rows (id) SELECT id FROM dbo.SessionHandler WITH (FORCESEEK (IX_SessionHandler_Baned_Ip4 (baned, ip4))) WHERE baned IN (0, 1) AND ip4 = @ip4 AND ip4 <> ''
+	 UPDATE s SET counterPage = @counterPage, userAgent = @agent, host = @host, baned = 1 FROM dbo.SessionHandler s JOIN @rows r ON r.id = s.id
      IF @@ROWCOUNT > 0
      BEGIN
         RETURN;
@@ -3217,11 +3236,12 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'spRegisterPageHit' AND typ
     DROP PROCEDURE dbo.spRegisterPageHit
 GO
 
+-- Called by FishTracker Global.asax.cs RegisterPageHit. ip4 <> '' lets the filtered indexes be used (see dbo.IsIpBanned).
 CREATE PROCEDURE [dbo].spRegisterPageHit(@counterPage int, @agent nvarchar(255), @host nvarchar(255), @ip4 varchar(15), @startPage nvarchar(255), @baned bit, @id uniqueidentifier)
 AS
 SET NOCOUNT ON
 	BEGIN TRY 
-	 UPDATE SessionHandler SET counterPage = ISNULL(counterPage, 0) + @counterPage, userAgent = @agent, host = @host, startPage = @startPage, baned = 0 WHERE activityDate = CAST(GETUTCDATE() AS date) AND (@ip4 <> '' AND ip4 = @ip4)
+	 UPDATE SessionHandler SET counterPage = ISNULL(counterPage, 0) + @counterPage, userAgent = @agent, host = @host, startPage = @startPage, baned = 0 WHERE activityDate = CAST(GETUTCDATE() AS date) AND ip4 = @ip4 AND ip4 <> ''
      IF @@ROWCOUNT > 0
      BEGIN
         RETURN;
@@ -3271,6 +3291,11 @@ AS
 BEGIN
     SET NOCOUNT ON;
 
+    -- a catch log an admin took down after reports (sp_content_report_decide) cannot be shared again
+    IF EXISTS (SELECT 1 FROM dbo.content_report
+                WHERE content_report_kind = 2 AND content_report_target = @id AND content_report_status = 1)
+        SET @private = 1;
+
     IF EXISTS (SELECT 1 FROM dbo.catch_memo WHERE catch_memo_id = @id)
     BEGIN
         UPDATE dbo.catch_memo
@@ -3300,9 +3325,11 @@ BEGIN
         WHERE catch_memo_id = @id
           AND ( @is_admin = 1
                 OR ( catch_memo_userid = @userid
-                     AND DATEDIFF(DAY, catch_memo_created, SYSUTCDATETIME()) <= 60 ) );
+                     AND DATEDIFF(DAY, catch_memo_created, SYSUTCDATETIME()) <= 60
+                     AND dbo.fn_user_is_deleted(@userid) = 0 ) );
     END
-    ELSE
+    -- a deleted account adds nothing new; @is_admin does not matter here, docapi always sends 1
+    ELSE IF dbo.fn_user_is_deleted(@userid) = 0
     BEGIN
         INSERT INTO dbo.catch_memo
             (catch_memo_id, catch_memo_lake_id, catch_memo_userid, catch_memo_fish_id,
@@ -3333,7 +3360,7 @@ GO
 -- retried save updates instead of duplicating. A spot of another account is never touched. Coordinates must be on the
 -- globe and the name not blank; @lake_id that is not a dbo.lake row is stored as NULL.
 --   @result  1 inserted, 2 updated, 0 the id belongs to another account, -1 the account already has 500 spots,
---            -2 bad name or coordinates
+--            -2 bad name or coordinates, or a deleted account
 -- Called by: docapi SpotController POST /api/v1/spot (envfish-droid saved spots).
 CREATE OR ALTER PROCEDURE dbo.sp_user_spot_save
     @id      UNIQUEIDENTIFIER,
@@ -3351,6 +3378,7 @@ BEGIN
     SET @note = NULLIF(LTRIM(RTRIM(@note)), N'');
     IF @id IS NULL OR @userid IS NULL OR @name IS NULL OR @lat IS NULL OR @lon IS NULL
        OR @lat NOT BETWEEN -90 AND 90 OR @lon NOT BETWEEN -180 AND 180
+       OR dbo.fn_user_is_deleted(@userid) = 1
     BEGIN
         SET @result = -2;
         RETURN;
@@ -3409,9 +3437,9 @@ IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_user_follow_set' AND ty
     DROP PROCEDURE dbo.sp_user_follow_set
 GO
 -- sp_user_follow_set : @userid starts (@follow = 1) or stops (@follow = 0) following a water body (@kind 1) or a fish
--- (@kind 2). Repeating either is harmless, so a retried call is safe.
+-- (@kind 2). Repeating either is harmless, also at the same instant, so a retried call is safe.
 --   @result  1 now followed (new or already), 0 now not followed (removed or never was), -1 the account already
---            follows 500, -2 bad kind or the target is not a dbo.lake / dbo.fish row
+--            follows 500, -2 bad kind, a deleted account, or the target is not a dbo.lake / dbo.fish row
 -- Called by: docapi FollowController POST /api/v1/follow (envfish-droid Follow buttons).
 CREATE OR ALTER PROCEDURE dbo.sp_user_follow_set
     @userid UNIQUEIDENTIFIER,
@@ -3422,7 +3450,7 @@ CREATE OR ALTER PROCEDURE dbo.sp_user_follow_set
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF @userid IS NULL OR @target IS NULL OR @follow IS NULL OR @kind NOT IN (1, 2)
+    IF @userid IS NULL OR @target IS NULL OR @follow IS NULL OR @kind NOT IN (1, 2) OR dbo.fn_user_is_deleted(@userid) = 1
     BEGIN
         SET @result = -2;
         RETURN;
@@ -3448,12 +3476,258 @@ BEGIN
     END;
     IF (SELECT COUNT(*) FROM dbo.user_follow WHERE user_follow_userid = @userid) >= 500
     BEGIN
-        SET @result = -1;
+        -- the same call running in parallel may have added it as number 500
+        SET @result = CASE WHEN EXISTS (SELECT 1 FROM dbo.user_follow
+                                         WHERE user_follow_userid = @userid AND user_follow_kind = @kind AND user_follow_target = @target)
+                           THEN 1 ELSE -1 END;
         RETURN;
     END;
+    -- the same call running in parallel may have added it since the check above. These locks make the second one wait here
+    -- and then add nothing; they are taken on the primary key, the index every insert and delete locks first
     INSERT INTO dbo.user_follow (user_follow_userid, user_follow_kind, user_follow_target)
-    VALUES (@userid, @kind, @target);
+    SELECT @userid, @kind, @target
+     WHERE NOT EXISTS (SELECT 1 FROM dbo.user_follow WITH (UPDLOCK, HOLDLOCK, INDEX(PK_user_follow))
+                        WHERE user_follow_userid = @userid AND user_follow_kind = @kind AND user_follow_target = @target);
     SET @result = 1;
+END
+GO
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_push_device_set' AND type = 'P')
+    DROP PROCEDURE dbo.sp_push_device_set
+GO
+-- sp_push_device_set : account @userid wants push alerts on the phone that holds FCM token @token. A token another
+-- account had moves to this one. Registering again only moves push_device_seen, so a retried call is safe. An account
+-- keeps the 10 devices it registered last: an 11th replaces the one registered longest ago (an app that was removed
+-- leaves its token behind, and refusing would shut out the phone in use).
+--   @result  1 registered, -2 bad token (shorter than 32 or longer than 4096 characters), -3 no such live account
+-- Called by: docapi PushDeviceController POST /api/v1/push/device (envfish-droid News alerts switch).
+CREATE OR ALTER PROCEDURE dbo.sp_push_device_set
+    @userid UNIQUEIDENTIFIER,
+    @token  VARCHAR(MAX),        -- MAX, so a longer one is refused here and not cut off
+    @result INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    IF ISNULL(DATALENGTH(@token), 0) NOT BETWEEN 32 AND 4096
+    BEGIN
+        SET @result = -2;
+        RETURN;
+    END;
+    DECLARE @hash BINARY(32) = HASHBYTES('SHA2_256', @token), @now DATETIME2 = SYSUTCDATETIME(), @live UNIQUEIDENTIFIER, @lock INT;
+    BEGIN TRANSACTION;
+    -- one registration at a time (they are rare and short): two accounts swapping phones would deadlock, and two phones
+    -- of one account could pass the limit of 10
+    EXEC @lock = sp_getapplock @Resource = N'sp_push_device_set', @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 3000;
+    IF @lock < 0
+        THROW 50000, N'sp_push_device_set: another registration is still running', 1;
+    -- this lock makes sp_account_deletion_request wait, or this call wait for it: no row appears after its clean-up
+    SELECT @live = id FROM dbo.Users WITH (UPDLOCK, ROWLOCK) WHERE id = @userid AND deleted = 0;
+    IF @live IS NULL
+    BEGIN
+        COMMIT TRANSACTION;
+        SET @result = -3;
+        RETURN;
+    END;
+    UPDATE dbo.push_device
+       SET push_device_created = CASE WHEN push_device_userid = @userid THEN push_device_created ELSE @now END,
+           push_device_userid = @userid, push_device_seen = @now
+     WHERE push_device_hash = @hash;
+    IF @@ROWCOUNT = 0
+        INSERT INTO dbo.push_device (push_device_hash, push_device_userid, push_device_token, push_device_created, push_device_seen)
+        VALUES (@hash, @userid, @token, @now, @now);
+    DELETE d FROM (SELECT ROW_NUMBER() OVER (ORDER BY CASE WHEN push_device_hash = @hash THEN 0 ELSE 1 END,
+                                                      push_device_seen DESC, push_device_hash) AS n
+                     FROM dbo.push_device WHERE push_device_userid = @userid) d
+     WHERE d.n > 10;
+    COMMIT TRANSACTION;
+    SET @result = 1;
+END
+GO
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_push_device_remove' AND type = 'P')
+    DROP PROCEDURE dbo.sp_push_device_remove
+GO
+-- sp_push_device_remove : no more push alerts for account @userid on the phone that holds FCM token @token (sign-out, or
+-- the News alerts switch goes off). Only the account's own row: a token that moved to another account stays there.
+--   @result  1 removed, 0 the account has no such device (repeating is harmless)
+-- Called by: docapi PushDeviceController POST /api/v1/push/device/remove (envfish-droid).
+CREATE OR ALTER PROCEDURE dbo.sp_push_device_remove
+    @userid UNIQUEIDENTIFIER,
+    @token  VARCHAR(MAX),
+    @result INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DELETE FROM dbo.push_device
+     WHERE push_device_hash = CONVERT(BINARY(32), HASHBYTES('SHA2_256', @token)) AND push_device_userid = @userid;
+    SET @result = @@ROWCOUNT;
+END
+GO
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_push_delivery_claim' AND type = 'P')
+    DROP PROCEDURE dbo.sp_push_delivery_claim
+GO
+-- sp_push_delivery_claim : whom to tell about the recent stories in @stories, at most @max accounts x stories a call. What
+-- it returns is claimed: no other call gets it, so the caller sends it and then reports it to sp_push_delivery_result.
+-- Call it again until it returns nothing.
+--   @stories  JSON [{"newsId", "created" (UTC, when the story was created), "lakeId" (or null), "fishIds": []}]
+--   Told: a live account that follows the water body or a fish of the story, on each phone registered to it. Only a story
+--   created in the last 3 days, after the follow began and after the phone was registered, so a new follower or phone gets
+--   nothing old. At most 5 stories per account and UTC day, the newest first; the rest wait for the next day.
+--   Tried again: a claim with no result, or a failed one, after 10 minutes and then after 60, at most 3 times in all.
+--   Returns   newsId, userId, about (name of the followed water body, else fish), token: one row per phone, the oldest
+--             story first. No rows while another call is running.
+-- The token must not be logged. Each step reads one index only: an index seek with a lookup can deadlock with a phone
+-- being registered or a follow being removed.
+-- Called by: docapi PushDeliveryRepository (PushNotifier).
+CREATE OR ALTER PROCEDURE dbo.sp_push_delivery_claim
+    @stories NVARCHAR(MAX),
+    @max     INT = 50
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @now DATETIME2 = SYSUTCDATETIME(), @lock INT;
+    DECLARE @today DATETIME2 = CONVERT(DATE, @now);
+    DECLARE @story TABLE (news UNIQUEIDENTIFIER NOT NULL PRIMARY KEY, created DATETIME2 NOT NULL, lake UNIQUEIDENTIFIER NULL, fish NVARCHAR(MAX) NULL);
+    DECLARE @tag   TABLE (news UNIQUEIDENTIFIER NOT NULL, kind TINYINT NOT NULL, target UNIQUEIDENTIFIER NOT NULL, PRIMARY KEY (kind, target, news));
+    DECLARE @match TABLE (news UNIQUEIDENTIFIER NOT NULL, userid UNIQUEIDENTIFIER NOT NULL, kind TINYINT NOT NULL, target UNIQUEIDENTIFIER NOT NULL,
+                          PRIMARY KEY (userid, kind, target, news));
+    DECLARE @who   TABLE (news UNIQUEIDENTIFIER NOT NULL, userid UNIQUEIDENTIFIER NOT NULL, created DATETIME2 NOT NULL, kind TINYINT NOT NULL,
+                          target UNIQUEIDENTIFIER NOT NULL, PRIMARY KEY (userid, news));
+    DECLARE @phone TABLE (hash BINARY(32) NOT NULL, userid UNIQUEIDENTIFIER NOT NULL, token VARCHAR(4096) NOT NULL, created DATETIME2 NOT NULL,
+                          PRIMARY KEY (userid, created, hash));
+    DECLARE @pick  TABLE (news UNIQUEIDENTIFIER NOT NULL, userid UNIQUEIDENTIFIER NOT NULL, again BIT NOT NULL, PRIMARY KEY (userid, news));
+
+    INSERT INTO @story (news, created, lake, fish)
+    SELECT news, created, lake, fish
+      FROM (SELECT TRY_CONVERT(UNIQUEIDENTIFIER, j.newsId) AS news, TRY_CONVERT(DATETIME2, j.created, 127) AS created,
+                   TRY_CONVERT(UNIQUEIDENTIFIER, j.lakeId) AS lake, j.fishIds AS fish,
+                   ROW_NUMBER() OVER (PARTITION BY TRY_CONVERT(UNIQUEIDENTIFIER, j.newsId) ORDER BY j.created DESC) AS n
+              FROM OPENJSON(@stories) WITH (newsId NVARCHAR(64), created NVARCHAR(40), lakeId NVARCHAR(64), fishIds NVARCHAR(MAX) AS JSON) j) x
+     WHERE news IS NOT NULL AND n = 1 AND created > DATEADD(DAY, -3, @now);
+
+    INSERT INTO @tag (news, kind, target)
+    SELECT news, 1, lake FROM @story WHERE lake IS NOT NULL
+     UNION
+    SELECT s.news, 2, TRY_CONVERT(UNIQUEIDENTIFIER, f.value)
+      FROM @story s CROSS APPLY OPENJSON(s.fish) f
+     WHERE TRY_CONVERT(UNIQUEIDENTIFIER, f.value) IS NOT NULL;
+
+    BEGIN TRANSACTION;
+    EXEC @lock = sp_getapplock @Resource = N'sp_push_delivery_claim', @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 0;
+    IF @lock < 0
+        DELETE FROM @tag;   -- another call is claiming; this one returns no rows
+
+    INSERT INTO @match (news, userid, kind, target)
+    SELECT t.news, f.user_follow_userid, t.kind, t.target
+      FROM @tag t
+      JOIN dbo.user_follow f WITH (INDEX(IX_user_follow_target)) ON f.user_follow_kind = t.kind AND f.user_follow_target = t.target
+    OPTION (RECOMPILE);
+
+    INSERT INTO @who (news, userid, created, kind, target)
+    SELECT news, userid, created, kind, target
+      FROM (SELECT m.news, m.userid, s.created, m.kind, m.target,
+                   ROW_NUMBER() OVER (PARTITION BY m.userid, m.news ORDER BY m.kind, m.target) AS n
+              FROM @match m
+              JOIN @story s ON s.news = m.news
+              JOIN dbo.user_follow f WITH (INDEX(PK_user_follow)) ON f.user_follow_userid = m.userid AND f.user_follow_kind = m.kind AND f.user_follow_target = m.target
+             WHERE f.user_follow_created <= s.created) x
+     WHERE n = 1
+    OPTION (RECOMPILE);
+
+    INSERT INTO @phone (hash, userid, token, created)
+    SELECT push_device_hash, push_device_userid, push_device_token, push_device_created
+      FROM dbo.push_device WITH (INDEX(PK_push_device))
+     WHERE push_device_userid IN (SELECT userid FROM @who)
+    OPTION (RECOMPILE);
+
+    DELETE w FROM @who w
+     WHERE NOT EXISTS (SELECT 1 FROM @phone p WHERE p.userid = w.userid AND p.created <= w.created)
+        OR NOT EXISTS (SELECT 1 FROM dbo.Users u WITH (INDEX(PK_Users)) WHERE u.id = w.userid AND u.deleted = 0)
+    OPTION (RECOMPILE);
+
+    INSERT INTO @pick (news, userid, again)
+    SELECT TOP (@max) news, userid, again
+      FROM (SELECT w.news, w.userid, w.created, 1 AS again
+              FROM @who w
+              JOIN dbo.push_delivery d ON d.push_delivery_userid = w.userid AND d.push_delivery_news = w.news
+             WHERE d.push_delivery_state = 0 AND d.push_delivery_tries < 3
+               AND d.push_delivery_claimed <= DATEADD(MINUTE, CASE d.push_delivery_tries WHEN 1 THEN -10 ELSE -60 END, @now)
+             UNION ALL
+            SELECT x.news, x.userid, x.created, 0
+              FROM (SELECT w.news, w.userid, w.created, ROW_NUMBER() OVER (PARTITION BY w.userid ORDER BY w.created DESC, w.news) AS n
+                      FROM @who w
+                     WHERE NOT EXISTS (SELECT 1 FROM dbo.push_delivery d WHERE d.push_delivery_userid = w.userid AND d.push_delivery_news = w.news)) x
+             WHERE x.n <= 5 - (SELECT COUNT(*) FROM dbo.push_delivery d WHERE d.push_delivery_userid = x.userid AND d.push_delivery_created >= @today)) c
+     ORDER BY created, news, userid
+    OPTION (RECOMPILE);
+
+    UPDATE d SET push_delivery_claimed = @now, push_delivery_tries += 1
+      FROM dbo.push_delivery d
+      JOIN @pick k ON k.userid = d.push_delivery_userid AND k.news = d.push_delivery_news
+     WHERE k.again = 1;
+    INSERT INTO dbo.push_delivery (push_delivery_news, push_delivery_userid, push_delivery_created, push_delivery_claimed)
+    SELECT news, userid, @now, @now FROM @pick WHERE again = 0;
+    IF @lock >= 0
+        DELETE TOP (1000) FROM dbo.push_delivery WHERE push_delivery_created < DATEADD(DAY, -30, @now);
+    COMMIT TRANSACTION;
+
+    SELECT LOWER(CONVERT(CHAR(36), w.news)) AS newsId, LOWER(CONVERT(CHAR(36), w.userid)) AS userId,
+           CASE w.kind WHEN 1 THEN (SELECT l.lake_name FROM dbo.lake l WHERE l.lake_id = w.target)
+                       ELSE (SELECT f.fish_name FROM dbo.fish f WHERE f.fish_id = w.target) END AS about,
+           p.token
+      FROM @pick k
+      JOIN @who w ON w.userid = k.userid AND w.news = k.news
+      JOIN @phone p ON p.userid = w.userid AND p.created <= w.created
+     ORDER BY w.created, w.news, w.userid, p.hash;
+END
+GO
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_push_delivery_result' AND type = 'P')
+    DROP PROCEDURE dbo.sp_push_delivery_result
+GO
+-- sp_push_delivery_result : what became of story @news for account @userid, which sp_push_delivery_claim handed out.
+--   @outcome  1 a phone got it: never sent again
+--             2 no phone can get it (every token is dead or refused): never tried again
+--             0 failed: tried again after a while, at most 3 times in all
+--            -1 not tried (the push service is down, or docapi is stopping): the claim is undone and does not count
+--   @result   1 recorded, 0 there is no open claim (repeating is harmless)
+-- A dead token is removed with sp_push_device_remove.
+-- Called by: docapi PushDeliveryRepository (PushNotifier).
+CREATE OR ALTER PROCEDURE dbo.sp_push_delivery_result
+    @news    UNIQUEIDENTIFIER,
+    @userid  UNIQUEIDENTIFIER,
+    @outcome INT,
+    @result  INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET @result = 0;
+    IF @outcome IN (1, 2)
+    BEGIN
+        UPDATE dbo.push_delivery SET push_delivery_state = @outcome
+         WHERE push_delivery_userid = @userid AND push_delivery_news = @news AND push_delivery_state = 0;
+        SET @result = @@ROWCOUNT;
+    END
+    ELSE IF @outcome = 0
+        SELECT @result = COUNT(*) FROM dbo.push_delivery
+         WHERE push_delivery_userid = @userid AND push_delivery_news = @news AND push_delivery_state = 0;
+    ELSE IF @outcome = -1
+    BEGIN
+        -- the first claim goes away; a later one goes back to the try before it and is due at once
+        DELETE FROM dbo.push_delivery
+         WHERE push_delivery_userid = @userid AND push_delivery_news = @news AND push_delivery_state = 0 AND push_delivery_tries = 1;
+        SET @result = @@ROWCOUNT;
+        IF @result = 0
+        BEGIN
+            UPDATE dbo.push_delivery SET push_delivery_tries -= 1, push_delivery_claimed = DATEADD(MINUTE, -60, push_delivery_claimed)
+             WHERE push_delivery_userid = @userid AND push_delivery_news = @news AND push_delivery_state = 0 AND push_delivery_tries > 1;
+            SET @result = @@ROWCOUNT;
+        END;
+    END;
 END
 GO
 ------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -3487,7 +3761,8 @@ BEGIN
         WHERE catch_memo_id = @memo_id
           AND ( @is_admin = 1
                 OR ( catch_memo_userid = @userid
-                     AND DATEDIFF(DAY, catch_memo_created, SYSUTCDATETIME()) <= 60 ) ) )
+                     AND DATEDIFF(DAY, catch_memo_created, SYSUTCDATETIME()) <= 60
+                     AND dbo.fn_user_is_deleted(@userid) = 0 ) ) )
     BEGIN
         -- id generated here (not a table DEFAULT): catch_memo_photo_id is a UNIQUEIDENTIFIER, safe
         -- to generate independently on any peer-to-peer replication node, unlike the INT IDENTITY
@@ -3544,6 +3819,7 @@ CREATE OR ALTER PROCEDURE dbo.sp_clone_catch_memo
 AS
 BEGIN
     SET NOCOUNT ON;
+    IF dbo.fn_user_is_deleted(@userid) = 1 RETURN;   -- a deleted account saves nothing new
 
     IF dbo.fn_catch_memo_pending_clone_id(@userid) IS NOT NULL
         RETURN;
@@ -3634,7 +3910,7 @@ BEGIN
               AND catch_memo_photo_like_userid  = @userid;
             SET @liked = 0;
         END
-        ELSE
+        ELSE IF dbo.fn_user_is_deleted(@userid) = 0   -- a deleted account likes nothing new
         BEGIN
             INSERT INTO dbo.catch_memo_photo_like (catch_memo_photo_like_photoid, catch_memo_photo_like_userid)
             VALUES (@photo_id, @userid);
@@ -3665,6 +3941,7 @@ CREATE OR ALTER PROCEDURE dbo.sp_add_catch_memo_comment
 AS
 BEGIN
     SET NOCOUNT ON;
+    IF dbo.fn_user_is_deleted(@userid) = 1 RETURN;   -- a deleted account saves nothing new
 
     IF @text IS NULL OR LEN(LTRIM(RTRIM(@text))) = 0 RETURN;
     IF NOT EXISTS (SELECT 1 FROM dbo.catch_memo WHERE catch_memo_id = @memo_id) RETURN;
@@ -3713,12 +3990,273 @@ GO
 
 ------------------------------------------------------------------------------------------------------------------------------------------------------------
 ------------------------------------------------------------------------------------------------------------------------------------------------------------
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+--  Account deletion and content reports (envfish-droid P4-04)
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_account_deletion_request' AND type = 'P')
+    DROP PROCEDURE dbo.sp_account_deletion_request
+GO
+-- sp_account_deletion_request : the owner of account @userid asks for it to be deleted. The account is disabled at once
+-- (soft-deleted, its external sign-ins, e-mail change links, API / MCP keys and push devices removed) and queued in
+-- dbo.account_deletion for an admin. No content is erased here. Asking again is harmless, also at the same instant.
+--   @result  1 queued (now or before), -2 an admin account (it must drop its admin rights first),
+--            -3 no such live account and no request waiting
+-- Called by: docapi AccountDeletionController POST /api/v1/account/deletion (envfish-droid Me > Settings > Account),
+--            FishTracker Account/Profile.aspx (Delete account).
+CREATE OR ALTER PROCEDURE dbo.sp_account_deletion_request
+    @userid UNIQUEIDENTIFIER,
+    @source VARCHAR(8),
+    @result INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    BEGIN TRANSACTION;
+    -- the same request running in parallel waits here, and then finds this one queued. account_deletion is locked before
+    -- Users, as in sp_account_deletion_complete: the other order deadlocks with it
+    IF EXISTS (SELECT 1 FROM dbo.account_deletion WITH (UPDLOCK, HOLDLOCK)
+                WHERE account_deletion_userid = @userid AND account_deletion_completed IS NULL)
+    BEGIN
+        COMMIT TRANSACTION;
+        SET @result = 1;
+        RETURN;
+    END;
+    DECLARE @access INT = (SELECT access FROM dbo.Users WHERE id = @userid AND deleted = 0);
+    IF @access IS NULL
+    BEGIN
+        COMMIT TRANSACTION;
+        SET @result = -3;
+        RETURN;
+    END;
+    IF @access = 255
+    BEGIN
+        COMMIT TRANSACTION;
+        SET @result = -2;
+        RETURN;
+    END;
+    INSERT INTO dbo.account_deletion (account_deletion_userid, account_deletion_source) VALUES (@userid, @source);
+    UPDATE dbo.Users SET deleted = 1, deletedUtc = SYSUTCDATETIME() WHERE id = @userid;
+    DELETE FROM dbo.UserExternalLogin WHERE userId = @userid;
+    DELETE FROM dbo.EmailChangeToken WHERE userId = @userid;
+    DELETE FROM dbo.user_api_key WHERE user_api_key_userid = @userid;
+    DELETE FROM dbo.user_mcp_key WHERE user_mcp_key_userid = @userid;
+    DELETE FROM dbo.push_device WHERE push_device_userid = @userid;
+    COMMIT TRANSACTION;
+    SET @result = 1;
+END
+GO
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_account_deletion_complete' AND type = 'P')
+    DROP PROCEDURE dbo.sp_account_deletion_complete
+GO
+-- sp_account_deletion_complete : admin @actor erases the data of account @userid, which asked for it. Cannot be undone.
+--   Deleted : private catch logs, catch logs that were never public (no date and no visible photo), hidden photos,
+--             saved spots, follows, push devices and alerts, messages sent and received, blocks, photo likes, open species suggestions,
+--             comments the author had already deleted, sign-in links and keys.
+--   Kept    : shared catch logs with their visible photos, and live comments. They stay attached to the Users row,
+--             which is kept as "Deleted user" with no name, e-mail, phone, postal code or address. Users_Prime and
+--             BannedUser are kept.
+--   @result  1 done, 0 it was already done, -1 @actor is not an admin, -2 this account never asked
+-- Called by: FishTracker Editor/Moderation.aspx.
+CREATE OR ALTER PROCEDURE dbo.sp_account_deletion_complete
+    @actor  UNIQUEIDENTIFIER,
+    @userid UNIQUEIDENTIFIER,
+    @result INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    IF NOT EXISTS (SELECT 1 FROM dbo.Users WHERE id = @actor AND access = 255 AND deleted = 0)
+    BEGIN
+        SET @result = -1;
+        RETURN;
+    END;
+    BEGIN TRANSACTION;
+    -- claims the request, so two admins clicking at once erase once
+    UPDATE dbo.account_deletion
+       SET account_deletion_completed = SYSUTCDATETIME(), account_deletion_completed_by = @actor
+     WHERE account_deletion_userid = @userid AND account_deletion_completed IS NULL;
+    IF @@ROWCOUNT = 0
+    BEGIN
+        SET @result = CASE WHEN EXISTS (SELECT 1 FROM dbo.account_deletion WHERE account_deletion_userid = @userid) THEN 0 ELSE -2 END;
+        COMMIT TRANSACTION;
+        RETURN;
+    END;
+    DECLARE @UsersId BIGINT, @email VARCHAR(128);
+    SELECT @UsersId = UsersId, @email = email FROM dbo.Users WHERE id = @userid;
+
+    -- catch logs; their photos, photo likes and comments follow by cascade
+    DELETE m FROM dbo.catch_memo m
+     WHERE m.catch_memo_userid = @userid
+       AND (m.catch_memo_private = 1
+            OR (m.catch_memo_catch_date IS NULL
+                AND NOT EXISTS (SELECT 1 FROM dbo.catch_memo_photo p
+                                 WHERE p.catch_memo_photo_memoid = m.catch_memo_id AND p.catch_memo_photo_hidden = 0)));
+    DELETE p FROM dbo.catch_memo_photo p
+      JOIN dbo.catch_memo m ON m.catch_memo_id = p.catch_memo_photo_memoid
+     WHERE m.catch_memo_userid = @userid AND p.catch_memo_photo_hidden = 1;
+    DELETE FROM dbo.catch_memo_photo_like WHERE catch_memo_photo_like_userid = @userid;
+    DELETE FROM dbo.catch_memo_comment WHERE catch_memo_comment_userid = @userid AND catch_memo_comment_deleted = 1;
+    DELETE FROM dbo.lake_comment WHERE lake_comment_userid = @userid AND lake_comment_deleted = 1;
+
+    DELETE FROM dbo.user_message WHERE user_message_from = @userid OR user_message_to = @userid;
+    DELETE FROM dbo.user_message_block WHERE user_message_block_userid = @userid OR user_message_block_blockedid = @userid;
+    DELETE FROM dbo.user_send_ban WHERE user_send_ban_userid = @userid;
+    DELETE FROM dbo.catch_pending_fish WHERE catch_pending_fish_userid = @userid AND catch_pending_fish_status = 0;
+    DELETE FROM dbo.user_spot WHERE user_spot_userid = @userid;
+    DELETE FROM dbo.user_follow WHERE user_follow_userid = @userid;
+    DELETE FROM dbo.push_device WHERE push_device_userid = @userid;
+    DELETE FROM dbo.push_delivery WHERE push_delivery_userid = @userid;
+    DELETE FROM dbo.user_api_key WHERE user_api_key_userid = @userid;
+    DELETE FROM dbo.user_mcp_key WHERE user_mcp_key_userid = @userid;
+    DELETE FROM dbo.EmailChangeToken WHERE userId = @userid;
+    DELETE FROM dbo.UserExternalLogin WHERE userId = @userid;
+    -- the address may belong to a new account by now; its sign-in links are not ours to delete
+    DELETE FROM dbo.EmailLoginToken
+     WHERE email = LOWER(@email)
+       AND NOT EXISTS (SELECT 1 FROM dbo.Users WHERE email = @email AND deleted = 0);
+
+    UPDATE dbo.content_report SET content_report_reason = NULL WHERE content_report_userid = @userid;
+    UPDATE dbo.SessionHandler SET userId = NULL, ip4 = NULL, userAgent = '', host = '' WHERE userId = @userid;
+    UPDATE dbo.LogException SET email = N'', ip = NULL
+     WHERE Users_Id = @UsersId
+        OR (email = @email AND NOT EXISTS (SELECT 1 FROM dbo.Users WHERE email = @email AND deleted = 0));
+
+    DECLARE @anon VARCHAR(128) = 'deleted_' + REPLACE(CONVERT(varchar(36), @userid), '-', '') + '@users.fishfind.info';
+    UPDATE dbo.Users
+       SET userName = 'Deleted user', email = @anon, firstName = N'', lastName = N'', titul = NULL, postal = NULL,
+           cell = NULL, subs = 0, ipaddr = NULL, addr = NULL, agent = NULL, host = NULL, country = NULL,
+           question = N'-', psw = CRYPT_GEN_RANDOM(16), answer = CRYPT_GEN_RANDOM(16),
+           deleted = 1, deletedUtc = ISNULL(deletedUtc, SYSUTCDATETIME())
+     WHERE id = @userid;
+    UPDATE dbo.UsersSyncOutbox SET userName = 'Deleted user', email = @anon WHERE id = @userid;
+    COMMIT TRANSACTION;
+    SET @result = 1;
+END
+GO
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_content_report_add' AND type = 'P')
+    DROP PROCEDURE dbo.sp_content_report_add
+GO
+-- sp_content_report_add : @userid reports a water-body comment (@kind 1) or a shared catch log (@kind 2) for an admin
+-- to look at. The item stays visible. A second report of the same item by the same account changes nothing.
+-- @author = 1 reports the angler who wrote that item instead of the item (stored as kind 3, target = the author's
+-- Users.id, the item in content_report_item), so the caller never handles an account id.
+--   @result  1 queued (now or before), -1 the account already sent 20 reports this UTC day, -2 bad kind or no (live) account,
+--            -3 no such item that others can see, or (@author = 1) its author's account is deleted, -4 it is the account's own
+-- Called by: docapi ContentReportController POST /api/v1/report (envfish-droid Report action).
+CREATE OR ALTER PROCEDURE dbo.sp_content_report_add
+    @kind   TINYINT,
+    @target UNIQUEIDENTIFIER,
+    @userid UNIQUEIDENTIFIER,
+    @reason NVARCHAR(MAX),
+    @result INT = NULL OUTPUT,
+    @author BIT = 0
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF @userid IS NULL OR @kind IS NULL OR @kind NOT IN (1, 2) OR dbo.fn_user_is_deleted(@userid) = 1
+    BEGIN
+        SET @result = -2;
+        RETURN;
+    END;
+    DECLARE @author_id UNIQUEIDENTIFIER = CASE @kind
+        WHEN 1 THEN (SELECT lake_comment_userid FROM dbo.lake_comment
+                      WHERE lake_comment_id = @target AND lake_comment_deleted = 0)
+        ELSE (SELECT m.catch_memo_userid FROM dbo.catch_memo m
+               WHERE m.catch_memo_id = @target AND m.catch_memo_private = 0
+                 AND (m.catch_memo_catch_date IS NOT NULL
+                      OR EXISTS (SELECT 1 FROM dbo.catch_memo_photo p
+                                  WHERE p.catch_memo_photo_memoid = m.catch_memo_id AND p.catch_memo_photo_hidden = 0)))
+        END;
+    IF @author_id IS NULL OR (@author = 1 AND dbo.fn_user_is_deleted(@author_id) = 1)
+    BEGIN
+        SET @result = -3;
+        RETURN;
+    END;
+    IF @author_id = @userid
+    BEGIN
+        SET @result = -4;
+        RETURN;
+    END;
+    DECLARE @item UNIQUEIDENTIFIER;
+    IF @author = 1
+        SELECT @item = @target, @kind = 3, @target = @author_id;
+    IF EXISTS (SELECT 1 FROM dbo.content_report
+                WHERE content_report_kind = @kind AND content_report_target = @target
+                  AND content_report_status = 0 AND content_report_userid = @userid)
+    BEGIN
+        SET @result = 1;
+        RETURN;
+    END;
+    DECLARE @dayStart DATETIME2 = CAST(CAST(SYSUTCDATETIME() AS date) AS datetime2);
+    IF (SELECT COUNT(*) FROM dbo.content_report
+         WHERE content_report_userid = @userid AND content_report_created >= @dayStart) >= 20
+    BEGIN
+        SET @result = -1;
+        RETURN;
+    END;
+    DECLARE @new_id UNIQUEIDENTIFIER;
+    EXEC dbo.sp_NewGuidV7 @new_id OUTPUT;
+    INSERT INTO dbo.content_report (content_report_id, content_report_kind, content_report_target, content_report_userid, content_report_reason,
+                                    content_report_item)
+    VALUES (@new_id, @kind, @target, @userid, LEFT(NULLIF(LTRIM(RTRIM(@reason)), N''), 500), @item);
+    SET @result = 1;
+END
+GO
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_content_report_decide' AND type = 'P')
+    DROP PROCEDURE dbo.sp_content_report_decide
+GO
+-- sp_content_report_decide : admin @actor answers every waiting report of one item. @remove = 1 takes the item down
+-- (a comment is soft-deleted, a catch log is made private; sp_add_catch_memo then keeps it private), @remove = 0 keeps it.
+-- A reported angler (kind 3): both only close the reports, 1 = the admin acted on the account, 0 = nothing to do. The
+-- account itself is banned on Account/Profile.aspx?userId=.
+--   @result  1 done, 0 no report of that item is waiting, -1 @actor is not an admin
+-- Called by: FishTracker Editor/Moderation.aspx.
+CREATE OR ALTER PROCEDURE dbo.sp_content_report_decide
+    @actor  UNIQUEIDENTIFIER,
+    @kind   TINYINT,
+    @target UNIQUEIDENTIFIER,
+    @remove BIT,
+    @result INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    IF @remove IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.Users WHERE id = @actor AND access = 255 AND deleted = 0)
+    BEGIN
+        SET @result = -1;
+        RETURN;
+    END;
+    BEGIN TRANSACTION;
+    UPDATE dbo.content_report
+       SET content_report_status = CASE WHEN @remove = 1 THEN 1 ELSE 2 END,
+           content_report_decided = SYSUTCDATETIME(), content_report_decided_by = @actor
+     WHERE content_report_kind = @kind AND content_report_target = @target AND content_report_status = 0;
+    SET @result = CASE WHEN @@ROWCOUNT > 0 THEN 1 ELSE 0 END;
+    IF @result = 1 AND @remove = 1
+    BEGIN
+        IF @kind = 1
+            -- a comment its author already deleted keeps that time
+            UPDATE dbo.lake_comment
+               SET lake_comment_deleted = 1, lake_comment_deleted_utc = COALESCE(lake_comment_deleted_utc, SYSUTCDATETIME())
+             WHERE lake_comment_id = @target;
+        ELSE IF @kind = 2
+            UPDATE dbo.catch_memo SET catch_memo_private = 1, catch_memo_updated = SYSUTCDATETIME() WHERE catch_memo_id = @target;
+    END;
+    COMMIT TRANSACTION;
+END
+GO
+
 IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_lake_comment_add' AND type = 'P')
     DROP PROCEDURE dbo.sp_lake_comment_add
 GO
 -- sp_lake_comment_add : @userid posts @text (trimmed, 1-2000 characters) on water body @lake. @result: 1 added
 -- (@comment_id = the new v7 id), -1 the account already posted 50 comments this UTC day, -2 empty or too long text
--- or no account, -3 @lake is not a water body. Nothing is stored unless 1.
+-- or no (live) account, -3 @lake is not a water body. Nothing is stored unless 1.
 -- Called by: docapi RiverCommentController POST /api/v1/river/comments/{guid} (envfish-droid water-body "Comments").
 CREATE OR ALTER PROCEDURE dbo.sp_lake_comment_add
     @lake       UNIQUEIDENTIFIER,
@@ -3731,7 +4269,7 @@ BEGIN
     SET NOCOUNT ON;
     SET @comment_id = NULL;
     DECLARE @t NVARCHAR(MAX) = LTRIM(RTRIM(@text));
-    IF @userid IS NULL OR @t IS NULL OR LEN(@t) = 0 OR LEN(@t) > 2000
+    IF @userid IS NULL OR @t IS NULL OR LEN(@t) = 0 OR LEN(@t) > 2000 OR dbo.fn_user_is_deleted(@userid) = 1
     BEGIN
         SET @result = -2;
         RETURN;
@@ -3762,8 +4300,8 @@ GO
 IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_lake_comment_delete' AND type = 'P')
     DROP PROCEDURE dbo.sp_lake_comment_delete
 GO
--- sp_lake_comment_delete : SOFT-delete comment @comment_id on water body @lake (the row and text stay, the list leaves
--- it out). Its author may delete it, an admin (@is_admin = 1) any. @result: 1 deleted, 0 no such comment on that water
+-- sp_lake_comment_delete : SOFT-delete comment @comment_id on water body @lake (the list leaves it out; the row and text
+-- stay 30 days, until sp_lake_comment_purge). Its author may delete it, an admin (@is_admin = 1) any. @result: 1 deleted, 0 no such comment on that water
 -- body (or already deleted), -1 written by another account.
 -- Called by: docapi RiverCommentController PATCH /api/v1/river/comments/{guid}/{commentId} (envfish-droid "Comments").
 CREATE OR ALTER PROCEDURE dbo.sp_lake_comment_delete
@@ -3788,9 +4326,45 @@ BEGIN
         SET @result = -1;
         RETURN;
     END
-    UPDATE dbo.lake_comment SET lake_comment_deleted = 1
+    UPDATE dbo.lake_comment SET lake_comment_deleted = 1, lake_comment_deleted_utc = SYSUTCDATETIME()
      WHERE lake_comment_id = @comment_id AND lake_comment_deleted = 0;
     SET @result = CASE WHEN @@ROWCOUNT = 1 THEN 1 ELSE 0 END;
+END
+GO
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.procedures WHERE NAME = 'sp_lake_comment_purge' AND type = 'P')
+    DROP PROCEDURE dbo.sp_lake_comment_purge
+GO
+-- sp_lake_comment_purge : removes for good the water-body comments deleted more than @olderThanDays days ago (by their
+-- author or by an admin). A deleted comment without a time gets the current one, so its days start now. A waiting report
+-- of a comment that no longer exists is closed as removed (status 1, decided_by NULL = by the purge), or the admin
+-- queue would show it empty for ever; the report row itself stays. Safe to run at any time, any number of times.
+--   @deleted  the number of comments removed, -1 when @olderThanDays is NULL or below 1 (nothing is done)
+-- Called by: docapi DeletedCommentPurger, every 6 hours.
+CREATE OR ALTER PROCEDURE dbo.sp_lake_comment_purge
+    @olderThanDays INT = 30,
+    @deleted       INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    IF @olderThanDays IS NULL OR @olderThanDays < 1
+    BEGIN
+        SET @deleted = -1;
+        RETURN;
+    END;
+    BEGIN TRANSACTION;
+    UPDATE dbo.lake_comment SET lake_comment_deleted_utc = SYSUTCDATETIME()
+     WHERE lake_comment_deleted = 1 AND lake_comment_deleted_utc IS NULL;
+    DELETE FROM dbo.lake_comment
+     WHERE lake_comment_deleted = 1 AND lake_comment_deleted_utc < DATEADD(DAY, -@olderThanDays, SYSUTCDATETIME());
+    SET @deleted = @@ROWCOUNT;
+    UPDATE r SET content_report_status = 1, content_report_decided = SYSUTCDATETIME()
+      FROM dbo.content_report r
+     WHERE r.content_report_kind = 1 AND r.content_report_status = 0
+       AND NOT EXISTS (SELECT 1 FROM dbo.lake_comment c WHERE c.lake_comment_id = r.content_report_target);
+    COMMIT TRANSACTION;
 END
 GO
 
@@ -3803,7 +4377,7 @@ GO
 -- sp_send_user_message : deliver a private message from @from to a recipient (given by @to_id, or
 -- resolved from @to_name). Returns a single row (status, banned):
 --   status = 'sent'         -- delivered
---          | 'banned'       -- @from holds an account send ban (the >50 anti-spam ban): nothing sent
+--          | 'banned'       -- @from holds an account send ban (the >50 anti-spam ban) or is deleted: nothing sent
 --          | 'blocked'      -- the recipient has blocked @from
 --          | 'no_recipient' -- @to_name/@to_id doesn't resolve to a live user
 --          | 'self'         -- can't message yourself
@@ -3820,6 +4394,7 @@ BEGIN
     DECLARE @to UNIQUEIDENTIFIER = NULL;
 
     IF EXISTS (SELECT 1 FROM dbo.user_send_ban WHERE user_send_ban_userid = @from)
+       OR dbo.fn_user_is_deleted(@from) = 1
     BEGIN
         SELECT 'banned' AS status, CAST(1 AS BIT) AS banned; RETURN;
     END
@@ -3881,6 +4456,7 @@ CREATE OR ALTER PROCEDURE dbo.sp_block_user_sender
 AS
 BEGIN
     SET NOCOUNT ON;
+    IF dbo.fn_user_is_deleted(@userid) = 1 RETURN;   -- a deleted account saves nothing new
     IF @userid = @blockedid RETURN;
     IF NOT EXISTS (SELECT 1 FROM dbo.user_message_block
                    WHERE user_message_block_userid = @userid AND user_message_block_blockedid = @blockedid)
@@ -4148,6 +4724,7 @@ CREATE OR ALTER PROCEDURE dbo.sp_add_catch_pending_fish
 AS
 BEGIN
     SET NOCOUNT ON;
+    IF dbo.fn_user_is_deleted(@userid) = 1 RETURN;   -- a deleted account saves nothing new
     IF @fish_name IS NULL OR LTRIM(RTRIM(@fish_name)) = N'' RETURN;
     SET @fish_name = LTRIM(RTRIM(@fish_name));
 
@@ -5195,8 +5772,13 @@ GO
 -- writes only the rows whose value changes. No fill step (env_service runs the flow / pressure fills in MySQL before it
 -- pushes) and no oxygen UPDATE (the function ignores oxygen older than 7 days). Works only while env.Setting
 -- probability_source = 'env': otherwise it returns -1 and writes nothing. One run at a time (applock, no wait: -2).
+-- @stations_on_day_before: a JSON array of dbo.WaterStation.sid whose own date is still the day before the UTC date (the
+-- evening in North America; env_service knows the time zones). They get the chance of that day, the others that of the
+-- UTC date, so the website's forecast map and the app's list show the station's own today. NULL = every station on the
+-- UTC date.
 -- Returns (and SELECTs) the rows changed. Called by: env_service (C#) HandOverJob, after the pushes.
 CREATE PROCEDURE env.sp_update_probability
+    @stations_on_day_before nvarchar(max) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -5217,14 +5799,32 @@ BEGIN
 
     BEGIN TRY
         DECLARE @now datetime2 = SYSUTCDATETIME();
+        DECLARE @day_before datetime2 = DATEADD(DAY, -1, @now);
         DECLARE @n int;
+        DECLARE @day_before_station TABLE ( station_Id uniqueidentifier PRIMARY KEY );
+        INSERT INTO @day_before_station (station_Id)
+        SELECT w.id FROM dbo.WaterStation w WHERE w.sid IN (SELECT CAST(j.value AS int) FROM OPENJSON(@stations_on_day_before) j);
+
+        -- RECOMPILE: with a plan that does not know the size of the list an update takes 40 s instead of 2
         UPDATE fl
            SET fl.today = x.newToday, fl.stamp = GETUTCDATE()
           FROM dbo.fish_location fl
           JOIN env.fn_fish_location_today(MONTH(@now), dbo.fn_moon_day(@now), CAST(@now AS date)) x
             ON x.station_Id = fl.station_Id AND x.fish_Id = fl.fish_Id
-         WHERE fl.today IS NULL OR fl.today <> x.newToday;
+         WHERE (fl.today IS NULL OR fl.today <> x.newToday)
+           AND NOT EXISTS (SELECT 1 FROM @day_before_station b WHERE b.station_Id = fl.station_Id)
+        OPTION (RECOMPILE);
         SET @n = @@ROWCOUNT;
+
+        UPDATE fl
+           SET fl.today = x.newToday, fl.stamp = GETUTCDATE()
+          FROM @day_before_station b
+          JOIN dbo.fish_location fl ON fl.station_Id = b.station_Id
+          JOIN env.fn_fish_location_today(MONTH(@day_before), dbo.fn_moon_day(@day_before), CAST(@day_before AS date)) x
+            ON x.station_Id = fl.station_Id AND x.fish_Id = fl.fish_Id
+         WHERE fl.today IS NULL OR fl.today <> x.newToday
+        OPTION (RECOMPILE);
+        SET @n += @@ROWCOUNT;
         EXEC sp_releaseapplock @Resource = 'env.sp_update_probability', @LockOwner = 'Session';
         SELECT @n AS rows_changed;
         RETURN @n;
@@ -5411,6 +6011,7 @@ CREATE PROCEDURE dbo.sp_email_change_token_store @id uniqueidentifier,@email var
 BEGIN
  SET NOCOUNT ON;
  DELETE dbo.EmailChangeToken WHERE userId=@id OR expiresUtc<SYSUTCDATETIME();
+ IF dbo.fn_user_is_deleted(@id)=1 RETURN; -- the e-mail of a deleted account stays erased
  INSERT dbo.EmailChangeToken(userId,newEmail,tokenHash,expiresUtc) VALUES(@id,@email,@hash,DATEADD(minute,@minutes,SYSUTCDATETIME()));
 END
 GO
@@ -5438,6 +6039,7 @@ BEGIN
  SET NOCOUNT ON;
  IF @actor IS NULL OR @actor='00000000-0000-0000-0000-000000000000' OR (@actor<>@id AND @actor NOT IN ('bb30165a-fd1a-4b54-b921-9334242c9bf6','ba497981-7f23-40a2-8b59-641dbe36f442'))
  BEGIN RAISERROR('You are not allowed to edit this account.',16,1);RETURN;END
+ IF dbo.fn_user_is_deleted(@id)=1 BEGIN RAISERROR('This account is not active.',16,1);RETURN;END
  UPDATE dbo.Users SET firstName=@first,lastName=@last,userName=@name,cell=@cell,country=@country WHERE id=@id;
 END
 GO

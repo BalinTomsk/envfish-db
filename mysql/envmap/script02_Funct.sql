@@ -207,6 +207,153 @@ BEGIN
 END //
 
 -- ------------------------------------------------------------------------------------------------------------
+-- fn_lake_depth_geojson: the depth contours (isolines, lake_depth) of one water body, for the river viewer map.
+--   The contours are found by place: those inside the water body's outline (Lake_Shape type 2). lake_depth.lake_id is
+--   filled only for part of the rows (load/lake_depth_link.py); a contour linked to ANOTHER water body is left out.
+-- p_detail: simplification, as steps across the longer side of the outline (3000 = 1/3000 of the lake); NULL / <= 0 =
+--   as stored. p_limit: most contours to return, longest first; NULL -> 600, clamped 1..2000.
+-- Rules:
+--   * depth 0 is left out: it is the source's shoreline, and the map already draws the outline;
+--   * "inside" = the first or the middle vertex of the contour (of its first part) is inside the outline. The outline
+--     is simplified first and the index is probed with its envelope: MySQL parses a geometry argument again for every
+--     row, so the full outline costs 40 s on a lake with 3,500 contours;
+--   * the features are joined with GROUP_CONCAT, not a windowed JSON_ARRAYAGG as in the shape readers: the window
+--     builds the whole array once per row, seconds for 600 contours;
+--   * at most 3 * p_limit candidates (longest first) are tested, so the cost is bounded;
+--   * one source per lake: the one with the most depth levels (two sources over the same water would cross);
+--   * an outline more than 2 degrees wide or high (the Great Lakes: up to 74,000 contours) gives no features and
+--     truncated = true.
+-- Returns NULL when the water body has no outline, else
+-- {"type":"FeatureCollection","lakeId","source","yearFrom","yearTo","maxDepthM","truncated",
+--  "features":[{"type":"Feature","properties":{"id","depthM","kind","year"},"geometry"}]}, shallowest first.
+--   maxDepthM = the deepest contour returned, not the deepest point of the lake. kind 'area': the polygon is all water
+--   at least depthM deep, so its edge is the contour. 5 decimals (~1 m).
+-- ------------------------------------------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS fn_lake_depth_geojson //
+CREATE FUNCTION fn_lake_depth_geojson(p_lake_id CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,
+                                      p_detail INT, p_limit INT)
+RETURNS JSON
+READS SQL DATA
+BEGIN
+    DECLARE v_id INT DEFAULT NULL;
+    DECLARE v_outline GEOMETRY DEFAULT NULL;
+    DECLARE v_ring GEOMETRY;
+    DECLARE v_box GEOMETRY;
+    DECLARE v_span DOUBLE;
+    DECLARE v_tol DOUBLE DEFAULT 0;
+    DECLARE v_max INT;
+    DECLARE v_cand INT DEFAULT 0;
+    DECLARE v_total INT DEFAULT 0;
+    DECLARE v_source VARCHAR(10) DEFAULT NULL;
+    DECLARE v_from SMALLINT DEFAULT NULL;
+    DECLARE v_to SMALLINT DEFAULT NULL;
+    DECLARE v_deep DECIMAL(7,2) DEFAULT NULL;
+    DECLARE v_features JSON DEFAULT NULL;
+    DECLARE v_big BOOLEAN DEFAULT FALSE;
+    DECLARE v_sort BIGINT DEFAULT @@SESSION.sort_buffer_size;
+    DECLARE v_concat BIGINT UNSIGNED DEFAULT @@SESSION.group_concat_max_len;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        SET SESSION sort_buffer_size = v_sort;
+        SET SESSION group_concat_max_len = v_concat;
+        RESIGNAL;
+    END;
+
+    -- the id first: sorting the outlines themselves overflows the sort buffer (ERROR 1038) on a large one
+    SET v_id = (SELECT i.Lake_Shape_id
+                  FROM Lake_Shape_index i
+                  JOIN Lake_Shape s ON s.lake_id = i.lake_id AND s.Lake_Shape_id = i.Lake_Shape_id
+                 WHERE i.lake_id = p_lake_id AND s.Lake_Shape_type = 2
+                 ORDER BY i.len_m DESC, i.Lake_Shape_id
+                 LIMIT 1);
+    SET v_outline = (SELECT ST_SRID(Lake_Shape_shape, 0) FROM Lake_Shape
+                      WHERE lake_id = p_lake_id AND Lake_Shape_id = v_id);
+    IF v_outline IS NULL THEN
+        RETURN NULL;
+    END IF;
+
+    SET v_max  = CASE WHEN p_limit IS NULL OR p_limit < 1 THEN 600 WHEN p_limit > 2000 THEN 2000 ELSE p_limit END;
+    SET v_box  = ST_Envelope(v_outline);
+    SET v_ring = ST_ExteriorRing(v_box);
+    SET v_span = GREATEST(ST_X(ST_PointN(v_ring, 3)) - ST_X(ST_PointN(v_ring, 1)),
+                          ST_Y(ST_PointN(v_ring, 3)) - ST_Y(ST_PointN(v_ring, 1)));
+    SET v_big  = v_span > 2;
+
+    IF NOT v_big THEN
+        SET SESSION sort_buffer_size = GREATEST(v_sort, 67108864);
+        IF v_concat < 67108864 THEN
+            SET SESSION group_concat_max_len = 67108864;
+        END IF;
+        IF p_detail > 0 THEN
+            SET v_tol = v_span / p_detail;
+        END IF;
+        SET v_outline = COALESCE(ST_Simplify(v_outline, GREATEST(0.0001, v_span / 1000)), v_outline);
+        SET v_box = ST_SRID(v_box, 4326);
+
+        WITH cand AS (
+            SELECT d.lake_depth_id AS id, LENGTH(d.depth_shape) AS size, COUNT(*) OVER () AS n
+              FROM lake_depth d
+             WHERE MBRIntersects(d.depth_shape, v_box)
+               AND d.depth_m > 0
+               AND (d.lake_id IS NULL OR d.lake_id = p_lake_id)
+             ORDER BY size DESC, id
+             LIMIT 6000
+        ), pick AS (
+            SELECT id, size, n, ROW_NUMBER() OVER (ORDER BY size DESC, id) AS rn FROM cand
+        ), part AS (
+            SELECT p.id, p.size, p.n, d.depth_source AS src, d.depth_m,
+                   CASE ST_GeometryType(d.depth_shape)
+                        WHEN 'LINESTRING'      THEN ST_SRID(d.depth_shape, 0)
+                        WHEN 'MULTILINESTRING' THEN ST_GeometryN(ST_SRID(d.depth_shape, 0), 1)
+                        WHEN 'POLYGON'         THEN ST_ExteriorRing(ST_SRID(d.depth_shape, 0))
+                        WHEN 'MULTIPOLYGON'    THEN ST_ExteriorRing(ST_GeometryN(ST_SRID(d.depth_shape, 0), 1))
+                   END AS ln
+              FROM pick p
+              JOIN lake_depth d ON d.lake_depth_id = p.id
+             WHERE p.rn <= 3 * v_max
+        ), hit AS (
+            SELECT id, size, n, src, depth_m
+              FROM part
+             WHERE ST_Contains(v_outline, ST_PointN(ln, 1))
+                OR ST_Contains(v_outline, ST_PointN(ln, 1 + FLOOR(ST_NumPoints(ln) / 2)))
+        ), best AS (
+            SELECT src FROM hit GROUP BY src ORDER BY COUNT(DISTINCT depth_m) DESC, COUNT(*) DESC, src LIMIT 1
+        ), ranked AS (
+            SELECT h.id, h.n, h.src, COUNT(*) OVER () AS total,
+                   ROW_NUMBER() OVER (ORDER BY h.size DESC, h.id) AS rn
+              FROM hit h
+              JOIN best b ON b.src = h.src
+        ), feat AS (
+            SELECT r.n, r.total, r.src, d.depth_m, d.depth_year, r.id,
+                   JSON_OBJECT('type', 'Feature',
+                               'properties', JSON_OBJECT('id', r.id, 'depthM', d.depth_m, 'kind', d.depth_kind,
+                                                         'year', d.depth_year),
+                               'geometry', g.geo) AS f
+              FROM ranked r
+              JOIN lake_depth d ON d.lake_depth_id = r.id
+              JOIN LATERAL (SELECT ST_AsGeoJSON(IF(v_tol > 0,
+                                       COALESCE(ST_Simplify(ST_SRID(d.depth_shape, 0), v_tol), ST_SRID(d.depth_shape, 0)),
+                                       ST_SRID(d.depth_shape, 0)), 5) AS geo) g
+             WHERE r.rn <= v_max
+               AND JSON_UNQUOTE(JSON_EXTRACT(g.geo, '$.type')) NOT IN ('Point', 'MultiPoint')
+        )
+        SELECT MAX(n), MAX(total), MAX(src), MIN(depth_year), MAX(depth_year), MAX(depth_m),
+               CAST(CONCAT('[', GROUP_CONCAT(f ORDER BY depth_m, id SEPARATOR ','), ']') AS JSON)
+          INTO v_cand, v_total, v_source, v_from, v_to, v_deep, v_features
+          FROM feat;
+
+        SET SESSION sort_buffer_size = v_sort;
+        SET SESSION group_concat_max_len = v_concat;
+    END IF;
+
+    RETURN JSON_OBJECT('type', 'FeatureCollection', 'lakeId', p_lake_id,
+                       'source', v_source, 'yearFrom', v_from, 'yearTo', v_to, 'maxDepthM', v_deep,
+                       'truncated', IF(v_big OR v_total > v_max OR v_cand > 3 * v_max,
+                                       CAST('true' AS JSON), CAST('false' AS JSON)),
+                       'features', COALESCE(v_features, JSON_ARRAY()));
+END //
+
+-- ------------------------------------------------------------------------------------------------------------
 -- fn_barriers_bbox_geojson: the dams (lake_dam) and waterfalls (lake_waterfall) inside a box, as GeoJSON points.
 -- Same box rules as fn_shapes_bbox_geojson (NULL for a bad box). p_limit: NULL -> 500, clamped 1..2000; named
 -- features first (by name), then unnamed, then by position; truncated = true when more were inside the box.

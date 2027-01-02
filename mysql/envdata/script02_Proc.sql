@@ -460,7 +460,10 @@ END //
 -- ============================================================================================================
 
 -- A random sample of the stations due for weather (v_station_weather_due), as the MSSQL view's ORDER BY NEWID()
--- gave the C# "SELECT TOP (@limit)". Called by: weather (C#) Data/WeatherStationRepository.FindSupportedStationsAsync.
+-- gave the C# "SELECT TOP (@limit)". For providers that deliver current conditions only, and for a run that looks for
+-- one station; forecast runs use sp_station_weather_claim.
+-- Called by: weather (C#) Data/WeatherStationRepository.FindSupportedStationsAsync, weather (Java)
+-- repo/WeatherStationRepository.findSupportedStations.
 DROP PROCEDURE IF EXISTS sp_station_weather_due //
 CREATE PROCEDURE sp_station_weather_due(IN p_country CHAR(2), IN p_limit INT)
 BEGIN
@@ -469,6 +472,79 @@ BEGIN
      WHERE country = p_country
      ORDER BY flag DESC, RAND()
      LIMIT p_limit;
+END //
+
+-- The stations one forecast run must serve: the oldest forecast first (never forecast = first), and recorded as taken
+-- in weather_claim, so the runs that start at the same time share one list instead of each taking the same stations.
+-- A random pick per run left stations without a turn for over a week, longer than a forecast reaches.
+-- Last forecast = the newest weather_day.stamp (only a saved forecast writes weather_day).
+-- Two kinds of station go to the end of the list (they are not left out: a run whose limit covers the country, as in
+-- Canada, still serves every station):
+--   * taken by any run in the last 20 hours (runs start once a day);
+--   * taken by the SAME provider in the last 3 days with no forecast saved since: another provider gets it first.
+--     After 3 days the provider tries again, so a station is never lost when only one provider is enabled.
+-- p_provider = the provider key of the run ('weather-gov', 'visual-crossing', 'open'); p_limit = its daily budget left.
+-- GET_LOCK makes choose-and-record one step across sessions; if the lock is not free in 30 s the run goes on without it
+-- (an overlap costs less than a day without weather). Call it with autocommit on: inside a transaction the claim is
+-- not visible to the other runs until the commit. READ COMMITTED as in the fills, so the collectors are not blocked.
+-- Called by: weather (C#) Data/WeatherStationRepository.ClaimStationsForForecastAsync, weather (Java)
+-- repo/WeatherStationRepository.claimStationsForForecast.
+DROP PROCEDURE IF EXISTS sp_station_weather_claim //
+CREATE PROCEDURE sp_station_weather_claim(IN p_country CHAR(2), IN p_provider VARCHAR(32), IN p_limit INT)
+BEGIN
+    DECLARE v_now DATETIME DEFAULT UTC_TIMESTAMP();
+    DECLARE v_locked INT DEFAULT 0;
+    DECLARE v_iso VARCHAR(32) DEFAULT @@SESSION.transaction_isolation;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        SET SESSION transaction_isolation = v_iso;
+        IF v_locked = 1 THEN
+            DO RELEASE_LOCK('envdata.sp_station_weather_claim');
+        END IF;
+        RESIGNAL;
+    END;
+
+    DROP TEMPORARY TABLE IF EXISTS tmp_weather_claim;
+    CREATE TEMPORARY TABLE tmp_weather_claim
+    (
+        pick        INT AUTO_INCREMENT PRIMARY KEY,
+        station_id  INT          NOT NULL,
+        mli         VARCHAR(64)  NOT NULL,
+        lat         DOUBLE       NOT NULL,
+        lon         DOUBLE       NOT NULL,
+        state       CHAR(2)      NULL
+    );
+
+    SET v_locked = COALESCE(GET_LOCK('envdata.sp_station_weather_claim', 30), 0);
+    SET SESSION transaction_isolation = 'READ-COMMITTED';
+
+    INSERT INTO tmp_weather_claim (station_id, mli, lat, lon, state)
+    SELECT d.sid, d.mli, d.lat, d.lon, d.state
+      FROM v_station_weather_due d
+      LEFT JOIN (SELECT station_id, MAX(stamp) AS stamp FROM weather_day GROUP BY station_id) f ON f.station_id = d.sid
+      LEFT JOIN weather_claim c ON c.station_id = d.sid
+     WHERE d.country = p_country
+     ORDER BY d.flag DESC
+            , CASE WHEN c.claimed > v_now - INTERVAL 20 HOUR THEN 1
+                   WHEN c.claimed > v_now - INTERVAL 3 DAY AND c.provider = p_provider
+                        AND (f.stamp IS NULL OR f.stamp < c.claimed) THEN 1
+                   ELSE 0 END
+            , f.stamp
+            , d.sid
+     LIMIT p_limit;
+
+    INSERT INTO weather_claim (station_id, provider, claimed)
+    SELECT t.station_id, p_provider, v_now FROM tmp_weather_claim t
+    ON DUPLICATE KEY UPDATE provider = p_provider, claimed = v_now;
+
+    SET SESSION transaction_isolation = v_iso;
+    IF v_locked = 1 THEN
+        DO RELEASE_LOCK('envdata.sp_station_weather_claim');
+    END IF;
+
+    SELECT mli, lat, lon, state FROM tmp_weather_claim ORDER BY pick;
+    DROP TEMPORARY TABLE IF EXISTS tmp_weather_claim;
 END //
 
 -- Stores a station's weather payload and shreds it into weather_day (replaces the weather service's direct

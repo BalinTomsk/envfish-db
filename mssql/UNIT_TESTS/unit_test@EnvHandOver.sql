@@ -1,3 +1,5 @@
+SET QUOTED_IDENTIFIER ON
+GO
 -- Unit tests: schema [env], the boundary env_service writes and reads in SQL Server (env_service plan step 4).
 --   env.fn_station_list       the station master for env_service's mirror into MySQL envdata
 --   env.sp_push_station_state the current reading + flow state per station  -> env.StationState
@@ -12,16 +14,19 @@ DECLARE @fish int, @nofish int, @nocoord int;
 BEGIN TRY  SET NOCOUNT ON;
 SET @tStart = SYSUTCDATETIME();
 
-DECLARE @lake uniqueidentifier = (SELECT TOP 1 lake_Id FROM dbo.lake_fish);
--- sid is an IDENTITY in the live table: let it be assigned, find the rows by MLI
-INSERT INTO dbo.WaterStation (MLI, id, lat, lon, country, lakeId, locName) VALUES
-    ('ENVT01A', NEWID(), 45, -79, 'CA', @lake, 'with fish'),
-    ('ENVT01B', NEWID(), 45, -79, 'US', NULL, NULL),
-    ('ENVT01C', NEWID(), NULL, -79, 'US', NULL, 'no coordinate');
+-- own water body with one fish (a fresh database has no lake_fish rows to borrow)
+DECLARE @lake uniqueidentifier = NEWID();
+INSERT INTO dbo.Lake (Lake_id, locType, lake_name) VALUES (@lake, 2, N'ENVT01 Lake');
+INSERT INTO dbo.lake_fish (lake_fish_id, lake_id, fish_id) VALUES (NEWID(), @lake, (SELECT TOP 1 fish_id FROM dbo.fish ORDER BY fish_id));
+-- the schema script gives sid no IDENTITY (production has one): give it, find the rows by MLI
+INSERT INTO dbo.WaterStation (MLI, id, lat, lon, country, lakeId, locName, locDesc, lakeName, county, sid) VALUES
+    ('ENVT01A', NEWID(), 45, -79, 'CA', @lake, 'with fish', N'', N'ENVT01 Lake', N'', 998251),
+    ('ENVT01B', NEWID(), 45, -79, 'US', NULL, '', N'', N'', N'', 998252);
+-- (lat is NOT NULL in the schema, so a station without a coordinate cannot be stored: no row for that case)
 
 SELECT @fish    = COUNT(*) FROM env.fn_station_list() WHERE mli = 'ENVT01A' AND hasFish = 1 AND country = 'CA';
 SELECT @nofish  = COUNT(*) FROM env.fn_station_list() WHERE mli = 'ENVT01B' AND hasFish = 0 AND locName = '';
-SELECT @nocoord = COUNT(*) FROM env.fn_station_list() WHERE mli = 'ENVT01C';
+SET @nocoord = 0;
 
 END TRY
 BEGIN CATCH

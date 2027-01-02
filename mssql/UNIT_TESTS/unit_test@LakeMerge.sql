@@ -20,6 +20,8 @@ GO
   TEST 11 - a missing survivor raises an error and leaves the merged row untouched
   TEST 12 - the same id twice raises an error and deletes nothing
   TEST 13 - line_m: the survivor keeps the larger
+  TEST 15 - a follower of the merged row follows the survivor, since the same day; a fish follow is not touched
+  TEST 16 - an account that follows both keeps one row, with the earlier date
 */
 PRINT 'Unit tests for sp_MergeLakes (lake merge keeps the survivor and moves related rows)';
 GO
@@ -276,4 +278,45 @@ IF ISNULL(@m1, 0) <> 2500 OR ISNULL(@m2, 0) <> 900
    RAISERROR ('TEST 13 FAIL [%dms]: the survivor must keep the larger line_m', 16, -1, @ElapsedMs)
 ELSE print 'TEST 13 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: survivor kept the larger line_m'
 ROLLBACK TRAN LMG_Test13
+GO
+-- ============================================================================ TEST 15
+BEGIN TRAN LMG_Test15
+    declare @test_name sysname = N'LMG_Test15 [sp_MergeLakes] : followers move'
+DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @moved int, @left int, @fish int;
+BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
+DECLARE @To uniqueidentifier = NEWID(), @From uniqueidentifier = NEWID(), @U uniqueidentifier = NEWID(), @O uniqueidentifier = NEWID();
+INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@To, 1, N'ut-lmg15 Kept Lake'), (@From, 1, N'ut-lmg15 Dup Lake');
+INSERT INTO dbo.user_follow (user_follow_userid, user_follow_kind, user_follow_target, user_follow_created)
+     VALUES (@U, 1, @From, '20260301'), (@O, 2, @From, '20260301');   -- kind 2: a fish id, never a water body
+EXEC dbo.sp_MergeLakes @From, @To;
+SELECT @moved = COUNT(*) FROM dbo.user_follow WHERE user_follow_userid = @U AND user_follow_kind = 1 AND user_follow_target = @To AND user_follow_created = '20260301';
+SELECT @left = COUNT(*) FROM dbo.user_follow WHERE user_follow_kind = 1 AND user_follow_target = @From;
+SELECT @fish = COUNT(*) FROM dbo.user_follow WHERE user_follow_userid = @O AND user_follow_kind = 2 AND user_follow_target = @From;
+END TRY
+BEGIN CATCH SELECT ERROR_NUMBER() AS ErrorNumber, @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, ERROR_MESSAGE() AS ErrorMessage; END CATCH
+SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
+IF ISNULL(@moved, 0) <> 1 OR ISNULL(@left, 1) <> 0 OR ISNULL(@fish, 0) <> 1
+   RAISERROR ('TEST 15 FAIL [%dms]: the follower must follow the survivor', 16, -1, @ElapsedMs)
+ELSE print 'TEST 15 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: a follower of the merged row follows the survivor'
+ROLLBACK TRAN LMG_Test15
+GO
+-- ============================================================================ TEST 16
+BEGIN TRAN LMG_Test16
+    declare @test_name sysname = N'LMG_Test16 [sp_MergeLakes] : follower of both'
+DECLARE @tStart datetime2, @ElapsedMs int; DECLARE @rows int, @early int;
+BEGIN TRY  SET NOCOUNT ON; SET @tStart = SYSUTCDATETIME();
+DECLARE @To uniqueidentifier = NEWID(), @From uniqueidentifier = NEWID(), @U uniqueidentifier = NEWID(), @O uniqueidentifier = NEWID();
+INSERT INTO dbo.lake (lake_id, locType, lake_name) VALUES (@To, 1, N'ut-lmg16 Kept Lake'), (@From, 1, N'ut-lmg16 Dup Lake');
+INSERT INTO dbo.user_follow (user_follow_userid, user_follow_kind, user_follow_target, user_follow_created)
+     VALUES (@U, 1, @From, '20260301'), (@U, 1, @To, '20260501'), (@O, 1, @From, '20260501'), (@O, 1, @To, '20260301');
+EXEC dbo.sp_MergeLakes @From, @To;
+SELECT @rows = COUNT(*), @early = COUNT(CASE WHEN user_follow_target = @To AND user_follow_created = '20260301' THEN 1 END)
+  FROM dbo.user_follow WHERE user_follow_userid IN (@U, @O);
+END TRY
+BEGIN CATCH SELECT ERROR_NUMBER() AS ErrorNumber, @test_name AS ErrorProcedure, ERROR_LINE() AS ErrorLine, ERROR_MESSAGE() AS ErrorMessage; END CATCH
+SET @ElapsedMs = DATEDIFF(millisecond, @tStart, SYSUTCDATETIME());
+IF ISNULL(@rows, 0) <> 2 OR ISNULL(@early, 0) <> 2
+   RAISERROR ('TEST 16 FAIL [%dms]: one row each, with the earlier date', 16, -1, @ElapsedMs)
+ELSE print 'TEST 16 PASS [' + CAST(@ElapsedMs AS varchar) + 'ms]: a follower of both keeps one row, the earlier date'
+ROLLBACK TRAN LMG_Test16
 GO

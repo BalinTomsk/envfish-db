@@ -1534,42 +1534,29 @@ WHERE [ip4] IS NOT NULL AND [ip4] <> '';
 GO
 
 -- update GlobalConfig table for number of visiters
-CREATE TRIGGER trg_UpdateGlobalConfig
-ON SessionHandler
+/*
+    Adds the new visitors of this insert to global_configuration('counter'), the footer's visit counter. One visitor is
+    one address per day, and UX_SessionHandler_ActivityDate_Ip4 allows one row per address per day, so every inserted
+    row that has an address is a new visitor: there is nothing to look up.
+
+    Do NOT read SessionHandler here. Until 2026-12-22 this recounted the whole table (570k rows, parallel plan) inside
+    each new visitor's insert, while the insert held its locks; it was in every deadlock behind docapi's
+    "SQL ip-block query failed". Covered by unit_test@SessionHandlerSeek.sql.
+*/
+CREATE OR ALTER TRIGGER dbo.trg_UpdateGlobalConfig
+ON dbo.SessionHandler
 AFTER INSERT
 AS
 BEGIN
     SET NOCOUNT ON;
 
-    DECLARE @currentDay DATE = CAST(GETDATE() AS DATE);
-    
-    -- Only update if we have NEW unique IP addresses for today
-    IF EXISTS (
-        SELECT 1
-        FROM inserted i
-        WHERE i.ip4 IS NOT NULL
-        AND NOT EXISTS (
-            SELECT 1
-            FROM SessionHandler sh
-            WHERE sh.ip4 = i.ip4
-            AND CAST(sh.startSess AS DATE) = @currentDay
-            AND sh.id <> i.id  -- Exclude the just-inserted row
-        )
-    )
-    BEGIN
-        -- Update the global configuration counter
-        UPDATE global_configuration
-        SET config_value = (
-            SELECT 500000 + SUM(UniqueIPCount)
-            FROM (
-                SELECT COUNT(DISTINCT ip4) AS UniqueIPCount
-                FROM SessionHandler
-                WHERE ip4 IS NOT NULL
-                GROUP BY CAST(startSess AS DATE)
-            ) t
-        )
-        WHERE config_attribute = 'counter';
-    END
+    DECLARE @visitors int = (SELECT COUNT(*) FROM inserted WHERE ip4 IS NOT NULL AND ip4 <> '');
+
+    -- 500000 is the counter's historical base, used when the stored text is not a number
+    IF (@visitors > 0)
+        UPDATE dbo.global_configuration
+           SET config_value = CAST(ISNULL(TRY_CONVERT(bigint, config_value), 500000) + @visitors AS varchar(20))
+         WHERE config_attribute = 'counter';
 END;
 GO
 -------------------------------------------------------------------------------------------------------
@@ -2743,7 +2730,8 @@ GO
 -- ============================================================================
 -- dbo.user_follow : what a signed-in user follows in the Android app: water bodies (kind 1, dbo.lake) and fish
 -- (kind 2, dbo.fish). One row per account and target; at most 500 per account. Only its owner reads or changes it
--- (sp_user_follow_set / fn_user_follow_list_json). Push alerts (later) read it to know whom to tell.
+-- (sp_user_follow_set / fn_user_follow_list_json). Push alerts read it to know whom to tell (sp_push_delivery_claim).
+-- sp_MergeLakes moves the water-body rows to the survivor.
 -- ============================================================================
 CREATE TABLE dbo.user_follow
     (
@@ -2756,6 +2744,43 @@ CREATE TABLE dbo.user_follow
     );
 GO
 CREATE INDEX IX_user_follow_target ON dbo.user_follow (user_follow_kind, user_follow_target);
+GO
+-- ============================================================================
+-- dbo.push_device : the phones that get push alerts (envfish-droid P2-15), one row per FCM registration token, owned by
+-- one account; at most 10 per account. Keyed by the token's SHA-256: a token can be longer than an index key and differs
+-- by letter case, which this database's collation ignores; the same token gets the same key on every node.
+-- The token lets its holder's phone be reached, so it is never logged or returned to a client.
+-- Written only by sp_push_device_set / sp_push_device_remove; sp_account_deletion_request and
+-- sp_account_deletion_complete delete the account's rows.
+-- ============================================================================
+CREATE TABLE dbo.push_device
+    (
+        push_device_hash    BINARY(32)       NOT NULL CONSTRAINT PK_push_device PRIMARY KEY,   -- HASHBYTES('SHA2_256', token)
+        push_device_userid  UNIQUEIDENTIFIER NOT NULL,   -- owner (dbo.Users.id, no FK like user_follow)
+        push_device_token   VARCHAR(4096)    NOT NULL,
+        push_device_created DATETIME2        NOT NULL CONSTRAINT DF_push_device_created DEFAULT SYSUTCDATETIME(),  -- this account first registered it
+        push_device_seen    DATETIME2        NOT NULL CONSTRAINT DF_push_device_seen DEFAULT SYSUTCDATETIME()      -- registered last
+    );
+GO
+CREATE INDEX IX_push_device_user ON dbo.push_device (push_device_userid, push_device_seen);
+GO
+-- ============================================================================
+-- dbo.push_delivery : which news alerts were sent to whom (envfish-droid P2-16), one row per story and account. The row
+-- is written before the alert is sent, so no story is sent to an account twice. Written only by sp_push_delivery_claim
+-- (which also deletes rows older than 30 days) and sp_push_delivery_result; sp_account_deletion_complete deletes the
+-- account's rows.
+-- ============================================================================
+CREATE TABLE dbo.push_delivery
+    (
+        push_delivery_news    UNIQUEIDENTIFIER NOT NULL,   -- the story (MySQL news.news_id)
+        push_delivery_userid  UNIQUEIDENTIFIER NOT NULL,   -- dbo.Users.id, no FK like push_device
+        push_delivery_created DATETIME2        NOT NULL CONSTRAINT DF_push_delivery_created DEFAULT SYSUTCDATETIME(),  -- first claimed; the daily limit counts it
+        push_delivery_claimed DATETIME2        NOT NULL CONSTRAINT DF_push_delivery_claimed DEFAULT SYSUTCDATETIME(),  -- last claimed
+        push_delivery_tries   TINYINT          NOT NULL CONSTRAINT DF_push_delivery_tries DEFAULT 1,
+        push_delivery_state   TINYINT          NOT NULL CONSTRAINT DF_push_delivery_state DEFAULT 0,   -- 0 claimed, 1 sent, 2 closed: no phone can get it
+        CONSTRAINT PK_push_delivery PRIMARY KEY (push_delivery_userid, push_delivery_news),
+        CONSTRAINT CK_push_delivery_state CHECK (push_delivery_state IN (0, 1, 2))
+    );
 GO
 -- Upgrade an existing catch_memo table in place (idempotent; no-op on a fresh build).
 IF COL_LENGTH('dbo.catch_memo', 'catch_memo_weight') IS NULL
@@ -2919,10 +2944,52 @@ GO
 
 -----------------------------------------------------------------------------------------------------------------------------------------------
 -----------------------------------------------------------------------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------------------------------------------------------------------
+-- account_deletion : accounts whose owner asked for them to be deleted (envfish-droid P4-04). A row is added by
+-- sp_account_deletion_request, which disables the account at once; an admin erases the data within 30 days with
+-- sp_account_deletion_complete, which stamps _completed. Nothing deletes on a timer. Read by fn_account_deletion_list.
+CREATE TABLE dbo.account_deletion
+    (
+        account_deletion_userid       UNIQUEIDENTIFIER NOT NULL CONSTRAINT PK_account_deletion PRIMARY KEY,  -- dbo.Users.id
+        account_deletion_source       VARCHAR(8)       NOT NULL
+            CONSTRAINT CH_account_deletion_source CHECK (account_deletion_source IN ('app', 'web', 'admin')),
+        account_deletion_requested    DATETIME2        NOT NULL CONSTRAINT DF_account_deletion_requested DEFAULT SYSUTCDATETIME(),
+        account_deletion_completed    DATETIME2        NULL,
+        account_deletion_completed_by UNIQUEIDENTIFIER NULL      -- the admin's dbo.Users.id
+    );
+GO
+-----------------------------------------------------------------------------------------------------------------------------------------------
+-- content_report : one account's report of another angler's water-body comment (kind 1, lake_comment_id) or shared
+-- catch log (kind 2, catch_memo_id), envfish-droid P4-04, or of the angler who wrote one (kind 3, Users.id, P4-07).
+-- status 0 waits for an admin, 1 the admin removed the item (kind 3: acted on the account), 2 the admin kept it.
+-- A reported item stays visible until it is removed. No FK: the target is in one of three tables.
+-- Written only by sp_content_report_add / sp_content_report_decide, read by fn_content_report_queue.
+CREATE TABLE dbo.content_report
+    (
+        -- v7 guid via sp_NewGuidV7 in sp_content_report_add (peer-to-peer replication, no IDENTITY)
+        content_report_id         UNIQUEIDENTIFIER NOT NULL CONSTRAINT PK_content_report PRIMARY KEY,
+        content_report_kind       TINYINT          NOT NULL CONSTRAINT CH_content_report_kind CHECK (content_report_kind IN (1, 2, 3)),
+        content_report_target     UNIQUEIDENTIFIER NOT NULL,
+        content_report_userid     UNIQUEIDENTIFIER NOT NULL,   -- who reported it (dbo.Users.id)
+        content_report_reason     NVARCHAR(500)    NULL,
+        content_report_created    DATETIME2        NOT NULL CONSTRAINT DF_content_report_created DEFAULT SYSUTCDATETIME(),
+        content_report_status     TINYINT          NOT NULL CONSTRAINT DF_content_report_status DEFAULT 0
+            CONSTRAINT CH_content_report_status CHECK (content_report_status IN (0, 1, 2)),
+        content_report_decided    DATETIME2        NULL,
+        content_report_decided_by UNIQUEIDENTIFIER NULL,       -- the admin's dbo.Users.id
+        content_report_item       UNIQUEIDENTIFIER NULL        -- kind 3: the comment or catch log it was sent from
+    );
+GO
+CREATE INDEX IX_content_report_target ON dbo.content_report (content_report_kind, content_report_target, content_report_status);
+GO
+CREATE INDEX IX_content_report_user ON dbo.content_report (content_report_userid, content_report_created);
+GO
+
 -- lake_comment : comments on a water body (envfish-droid P4-02, water-body page "Comments"). Same shape and rules as
 -- catch_memo_comment, but hanging off dbo.lake instead of a catch log: any signed-in account posts (at most 50 a UTC
 -- day), its author or an admin deletes. Soft delete: a deleted comment keeps its row and text and is left out of the
--- list. Written only by sp_lake_comment_add / sp_lake_comment_delete, read only by fn_lake_comment_list_json.
+-- list for 30 days, then sp_lake_comment_purge removes the row. Written by sp_lake_comment_add / sp_lake_comment_delete
+-- (and sp_content_report_decide), listed by fn_lake_comment_list_json, shown to admins by fn_content_report_queue.
 -- sp_MergeLakes moves the rows to the survivor; deleting the water body deletes them (FK cascade).
 CREATE TABLE dbo.lake_comment
     (
@@ -2933,6 +3000,7 @@ CREATE TABLE dbo.lake_comment
         lake_comment_text    NVARCHAR(2000)   NOT NULL,
         lake_comment_created DATETIME2        NOT NULL CONSTRAINT DF_lake_comment_created DEFAULT SYSUTCDATETIME(),
         lake_comment_deleted BIT              NOT NULL CONSTRAINT DF_lake_comment_deleted DEFAULT 0,
+        lake_comment_deleted_utc DATETIME2    NULL,       -- when it was deleted; starts the 30 days before the purge
         CONSTRAINT FK_lake_comment_lake FOREIGN KEY (lake_comment_lakeid)
             REFERENCES dbo.lake (lake_id) ON DELETE CASCADE
     );

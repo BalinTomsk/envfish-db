@@ -27,5 +27,8 @@ to MSSQL: env_service. Plan: `efcs-backend/service/env_service/docs/env_service_
   `fn_station_flow_state` / `fn_station_pressure_days` was proved 2026-11-25 on local envionx data (see CHANGELOG).
 - **Window functions:** give calls that share a partition/order a **named `WINDOW`**. Written inline, MySQL 8.0 runs
   each `LEAD`/`LAG` as its own pass (12 passes = 33 s of a 47 s pressure fill; one named window: 10 s).
+- **Weather runs share one list**: `sp_station_weather_claim` gives a forecast run the stations with the oldest forecast and
+  records them in `weather_claim`. Do not order forecast runs by `RAND()` (stations wait over a week), and do not sort by age
+  without the claim (runs that start together all take the same stations). Providers without a forecast must not claim.
 - **`water_reading` is partitioned by UTC day** (`p_YYYYMMDD` + `p_max`), kept 30 days by dropping partitions, never by
   row deletes. It has no foreign key (partitioned InnoDB cannot).
