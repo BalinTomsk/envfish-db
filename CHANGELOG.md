@@ -2,6 +2,496 @@
 
 Split out of `AGENTS.md` for readability. Newest entries first.
 
+- 2026-12-31: **`historical`: weather of the ML forecast points (applied to CTRL 2026-12-31; `water_forecast` applied too, on CTRL and production).** `mysql/historical/script02_mlWeather.sql`:
+  tables `ml_weather_day`, `ml_weather_forecast`; views `v_ml_weather_day`, `v_ml_weather_forecast`; procedures
+  `sp_ml_weather_day_save`, `sp_ml_weather_forecast_save`. Used by `ml-water` 1.1.0 for US station 380. Test:
+  `UNIT_TESTS/unit_test@HistoricalMlWeather.sql` (passed on a throwaway MySQL 8.0).
+
+- 2026-12-24: **New MySQL database `historical` on CTRL mysql-local: 34-year archive of `envdata` water and weather.**
+  `mysql/historical/script01_createTable.sql`: `station`, `water_reading` (monthly partitions to 2061), `water_reading_day`,
+  `weather_day`, `station_pressure_day`, `sync_log`, all keyed by `mli`. One way: `sp_sync_envdata` upserts and never deletes;
+  events copy the last 3 days hourly and everything `envdata` holds daily at 08:30. Not binlogged, so it stays on CTRL.
+  Table files are in `V:\db\mysql\historical` (mounted in `mysql-local`, listed in `--innodb-directories`).
+
+- 2026-12-22: **envmap `lake_depth`: Utah re-checked, nothing new loaded.** Utah Lake (UTLAKE) and Bear Lake (BLCMP) were already loaded.
+  Twenty-five more ArcGIS Hub searches by reservoir (Flaming Gorge, Strawberry, Deer Creek, Jordanelle, Utah Lake, Sevier Bridge,
+  Starvation, Scofield, Echo, Pineview, Willard Bay, Fish Lake, Panguitch, Quail Creek, East Canyon, Hyrum, Yuba, Steinaker, Red Fleet,
+  Huntington), the Division of Wildlife Resources and Great Salt Lake found no new depth layer. Held back as before: the BYU Great
+  Salt Lake layers (GSLSBathy 598 lines, GSLNBathy 293) and the newly seen Farmington Bay layer (`FarmBayBathy`, 81 lines, also
+  copied in BYU-Idaho's `SL_Contour_lines_WFL1`), all 5 ft ELEVATION contours whose depth would depend on the lake level, which
+  swings; Lake Powell elevation contours (UPlan) and Esri topobathy rasters, no stated water level. East Canyon returned only a
+  wastewater permitting project (stream reaches, outfalls, a facility). No rows written, loader unchanged, table stays at 712,245
+  rows on 35 sources. See the earlier Utah entries. `doc/lake_depth.md` unchanged.
+
+- 2026-12-22: **envmap `lake_depth`: Montana re-checked, nothing new loaded.** Twenty-three more ArcGIS Hub searches by lake and agency
+  (Flathead, Fort Peck, Canyon Ferry, Hungry Horse, Koocanusa, Holter, Tiber, Whitefish, McDonald, Georgetown, Noxon Rapids, Bighorn,
+  Helena, Ennis, Clark Canyon, Seeley, Swan, Bowdoin, FWP, Glacier, Yellowstone) returned only layers already examined: the State
+  Library `lakesBathymetry` layer, its view layer and the Flathead Lake Biological Station Flathead layer (523 lines), all covered by
+  MTFWP, and Logging Lake (GLACLOG). The rest were unrelated (Grand Canyon flow models, Yosemite and Smoky Mountains park layers,
+  place names). The large reservoirs (Fort Peck, Canyon Ferry, Hungry Horse) are federal; no public layer found. No rows written,
+  loader unchanged, table stays at 712,245 rows on 35 sources. See the earlier Montana entries. `doc/lake_depth.md` unchanged.
+
+- 2026-12-22: **envmap `lake_depth`: Wyoming re-checked, still nothing loaded.** Twenty-two more ArcGIS Hub searches by reservoir and
+  agency (Jackson, Yellowstone, Flaming Gorge, Boysen, Pathfinder, Glendo, Fremont, Bighorn, Seminoe, Buffalo Bill, Keyhole, Grassy,
+  Alcova, Ocean Lake, Grand Teton lakes, Wind River, WGFD, Water Development Office) found no depth layer. Hits were Wyoming layers
+  without contours (Green River Basin lakes, major streams and waterbodies, oil and gas project maps) plus Florida, Alaska and wildlife
+  refuge layers. One hit, `tycoon_contours3ft`, is Tycoon Lake in Ohio (9 lines, 3 ft spacing), already loaded under OHDOW. No rows
+  written, loader unchanged, table stays at 712,245 rows on 35 sources. See the earlier Wyoming entry. `doc/lake_depth.md` unchanged
+  (Wyoming is already listed).
+
+- 2026-12-22: **envmap `lake_depth`: Idaho re-checked, still nothing loaded.** Twenty-two more ArcGIS Hub searches by lake and agency
+  (Pend Oreille, Priest, Coeur d'Alene, Payette, Cascade, Dworshak, American Falls, Palisades, Lowell, Anderson Ranch, Bear Lake,
+  Redfish, Henrys, Hayden, Spirit, Walcott, Sawtooth, IDFG, IDWR) found no depth layer. Hits were a FEMA floodplain layer, Florida
+  lake vegetation layers, Idaho State University water layers, wildlife refuge layers and Kettle Falls (already KETTLEF). The
+  International Joint Commission "Kootenay CEC 1M Lakes" layer was opened: 17 lake outlines from the 1:10,000,000 North American
+  Atlas, no depths. The Idaho half of Bear Lake is covered by BLCMP. No rows written, loader unchanged, table stays at 712,245 rows on
+  35 sources. See the earlier Idaho entry. `doc/lake_depth.md` unchanged (Idaho is already listed).
+
+- 2026-12-22: **envmap `lake_depth`: Washington re-checked, Lake Stevens loaded live.** Twenty-three more ArcGIS Hub searches by lake and
+  county (Whatcom, Sammamish, Washington, Chelan, Banks, Roosevelt, Wenatchee, Cle Elum, Stevens, Samish, Snohomish / Thurston /
+  Spokane / Mason / Pierce / Clark counties, Ozette, Crescent, Ross, Tapps, WDFW) found nothing new except the City of Lake Stevens
+  service `Lake_Stevens` (services.arcgis.com/gr7sYYW0YAciUIIG) layer 2 "Stevens Bathymetry": 20 lines, EPSG 2285, `DEPTH` 0-150 in
+  10 steps (`NEG_CONTOU` is the same, negated), unit not stated so FEET ASSUMED (feet projection, matches the lake's maximum of about
+  150 ft); no loaded source overlapped it. `load/lake_depth_load.py` gained `lkstev`: name `Lake Stevens`, ref `LAKESTEVENS`, state WA,
+  no year; id = sha1(OBJECTID | DEPTH | shape). Tested in a throwaway database (20 rows, 0-45.72 m, 0 invalid, shoreline 11.7 km
+  falling to 2.7 km at 150 ft, reload idempotent), then applied with the binary log on: LKSTEV 20 rows, depth sum 426.72 m; droplet
+  listing matches mysql-local exactly, replication clean. Table total 712,245 rows on 35 sources (US 327,797). The other layers of
+  that service (monitoring sites, hazard buoys, lake boundary) are not depth data; the other hits repeat ECYWA or KETTLEF.
+  `doc/lake_depth.md` updated.
+
+- 2026-12-22: **envmap `lake_depth`: Oregon re-checked, nothing new loaded.** Crater Lake was already loaded as CRLA. Eighteen more
+  ArcGIS Hub searches by lake (Waldo, Wallowa, Diamond, Odell, Upper Klamath, Lake Billy Chinook, Owyhee, Hells Canyon, Lost Creek,
+  Paulina, East Lake, Suttle, Olallie, Detroit, Fall Creek) and general Oregon / ODFW terms returned nothing relevant: zoning layers,
+  the NOAA bathymetry index (coastal and ocean), and a Klamath redband trout survey layer without depth. Several of these lakes have
+  printed depth maps, none as a public layer; the Columbia, Snake and Owyhee reservoirs are run by federal agencies and utilities
+  whose survey data did not show up. No rows written, loader unchanged, table stays at 712,225 rows on 34 sources. See the earlier
+  Oregon entry. `doc/lake_depth.md` unchanged (Oregon is already covered by CRLA).
+
+- 2026-12-22: **envmap `lake_depth`: Nevada re-checked, still nothing loaded.** Fourteen more ArcGIS Hub searches by reservoir and
+  agency (Lake Mead, Mohave, Lahontan, Rye Patch, Wild Horse, Topaz, Tahoe, Walker, Pyramid, Ruby, Echo Canyon, Comins, NDOW)
+  returned nothing for Nevada; the only hits were the Tahoe shoreline-analysis layer already rejected and layers from Florida and
+  Australia. The USGS inland waters catalogue page returned nothing this session, so the earlier leads stand unchanged: a USGS Lake
+  Tahoe bathymetry layer and the Pyramid / Walker lake elevation-model data release (single-lake rasters or polygons that would need
+  contouring), neither opened nor downloaded. Lake Mead and Lake Mohave (Reclamation / National Park Service): no public layer
+  found. No rows written, loader unchanged, table stays at 712,225 rows on 34 sources. See the earlier Nevada entry.
+  `doc/lake_depth.md` unchanged (Nevada is already listed).
+
+- 2026-12-22: **envmap `lake_depth`: California re-checked, nothing new loaded.** Salton Sea was already loaded as SALTN. Eighteen
+  ArcGIS Hub searches (California lake and reservoir bathymetry, Tahoe, Clear Lake, Shasta, Folsom, Mono Lake, Berryessa, Oroville,
+  Almanor, Isabella, Pyramid, Casitas, Big Bear, Elsinore, CDFW, DWR) returned only the CDFW Region 6 Salton Sea 5 ft contours
+  (the SALTN layer) plus San Francisco and Suisun Bay survey layers (tidal water, not lakes), Yosemite park layers and a Salton Sea
+  restoration-alternative map. Lake Tahoe gave only shoreline analysis layers, as in the Nevada check. The large reservoirs (Shasta,
+  Oroville, Folsom) are run by DWR or Reclamation, who may hold surveys; none public as a layer. No rows written, loader unchanged,
+  table stays at 712,225 rows on 34 sources. `doc/lake_depth.md` updated.
+
+- 2026-12-22: **envmap `lake_depth`: Arizona re-checked, Lake Pleasant loaded live.** Fifteen more ArcGIS Hub searches (Roosevelt, Saguaro,
+  Canyon, Apache, Bartlett, Mohave, Havasu, Pleasant, Mead, San Carlos, AZGFD) found no depth layer except Maricopa County Enterprise
+  GIS's Lake Pleasant series (services.arcgis.com/ykpntM6e3tHvzKRJ): lake-surface polygons at eight water levels, one layer each
+  (lake_pleasant_1600, Lake_Pleasant_1625, lake_pleasant_1635, Lake_Pleasant_1650, Lake_Pleasant_1675, Lake_Pleasant_1680, lake1690,
+  lake1700; EPSG 3857; no metadata, the elevation is only in the layer name; areas grow from 3,625 to 9,743 acres). Each polygon's
+  boundary is the shoreline at that level, so it is stored as a LINE at depth = 1,700 ft minus the elevation (ASSUMED reference: the
+  1,700 ft layer, full pool is about 1,702 ft). `load/lake_depth_load.py` gained `lkpleas`: 1600/1625/1635/1650/1675/1680/1690/1700 ft ->
+  100/75/65/50/25/20/10/0 ft (I first listed the 1,635 ft level as 35 ft, a slip; it is 65 ft); island and pond rings kept
+  (MultiLineString); name `Lake Pleasant`, ref `LAKEPLEASANT`, state AZ, no year; id = sha1(elevation | shape). Tested in a throwaway
+  database (10 rows, 0-30.48 m, 0 invalid, shoreline 220.8 km at 0 ft falling to 127.4 km at 100 ft, reload idempotent), then
+  applied with the binary log on: LKPLEAS 10 rows, depth sum 155.45 m; droplet listing matches mysql-local exactly, replication
+  clean. Table total 712,225 rows on 34 sources (US 327,777). Lake Havasu returned only cyanobacteria maps; no depth layer for the
+  other lakes. `doc/lake_depth.md` updated.
+
+- 2026-12-22: **envmap `lake_depth`: Colorado re-checked, still nothing loaded.** Sixteen more ArcGIS Hub searches by reservoir and
+  agency (Blue Mesa, Horsetooth, Dillon, Chatfield, Granby, Grand Lake, Navajo, Pueblo, Carter, Boulder, CPW fishing lake
+  contours, Colorado bathymetric contours) returned nothing for Colorado; the only hits were Austin (Texas) bathymetry, Lake Powell
+  and layers already loaded or rejected. Water districts, Reclamation and the Army Corps of Engineers may hold data on several of
+  these reservoirs, none public as a layer; the USGS single-reservoir surveys are reports. No rows written, loader unchanged, table
+  stays at 712,215 rows on 33 sources. See the earlier Colorado entry. `doc/lake_depth.md` unchanged (Colorado is already listed).
+
+- 2026-12-22: **envmap `lake_depth`: Utah re-checked, Bear Lake loaded live.** Utah Lake was already loaded as UTLAKE. New source:
+  Utah DNR Online Maps `BLCMP_Hydrology` layer 2 "Bathymetry (5 meters)" (Bear Lake Comprehensive Management Plan viewer,
+  services.arcgis.com/ZzrwjTRez6FJiOq4, 55 lines, EPSG 26912). `DEPTH_M_` is negative metres (-10 ... -60 in 5 m steps) and the
+  layer's own `Depth_ft` agrees (32.8 ft for the 10 m line), so nothing is assumed; the deepest 60 m fits the known maximum of about
+  63 m; the reference level is the lake's high level (`Elev_UP_L_ft`, about 5,923 ft). `load/lake_depth_load.py` gained `blcmp`:
+  name `Bear Lake`, ref `BEARLAKE`, state UT (the lake straddles the Idaho line; the layer is Utah's), no year; id = sha1(OBJECTID |
+  CONTOUR | shape). Tested in a throwaway database (55 rows, 10-60 m, 11 levels, 0 invalid, at 41.85-42.00 N, no other source
+  overlaps, reload idempotent), then applied with the binary log on: BLCMP 55 rows, depth sum 1,380 m; droplet listing matches
+  mysql-local exactly, replication clean. Table total 712,215 rows on 33 sources (US 327,767). Seen and NOT loaded: Great Salt Lake
+  (Brigham Young University GSLSBathy 598 lines and GSLNBathy 293 lines, 5 ft ELEVATION contours; the lake level swings by feet, so
+  depth would be a guess, the same reason as the earlier Great Salt Lake polygons) and Lake Powell (UPlan Map Center, 16,179
+  elevation contours, no stated water level). `doc/lake_depth.md` updated.
+
+- 2026-12-22: **envmap `lake_depth`: Wyoming checked, nothing loaded.** ArcGIS Hub searches (Wyoming lake bathymetry, WGFD, Jackson
+  Lake, Yellowstone Lake, Flaming Gorge, Boysen, reservoir depth) returned nothing relevant (floodplain, hydrography and land-use
+  layers only). The Wyoming Game and Fish geospatial data page never mentions depth, bathymetry or contours, and a search of the
+  WGFD open data portal with the Hub API returned nothing (that search path may not reach every layer there). The State Water
+  Plan lakes layers are outlines only; the state contour tool gives land elevation contours. A layer from the National Park
+  Service (Yellowstone Lake), USGS or Reclamation (Flaming Gorge) is not excluded, none found. No rows written, loader unchanged,
+  table stays at 712,160 rows on 32 sources. `doc/lake_depth.md` updated.
+
+- 2026-12-22: **envmap `lake_depth`: Montana re-checked, Logging Lake (Glacier NP) loaded live.** Montana was already loaded as
+  MTFWP (25,511 lines, 704 lakes, Montana FWP lakes bathymetry layer). Found and NOT loaded because they repeat it: the Montana
+  State Library `lakesBathymetry` (24,430 lines) and its view layer (25,597, with the same LLID / LAKENAME / AGENCY fields; the 86
+  lines more than loaded are probably later edits and zero-length lines), and the Flathead Lake Biological Station layer (523
+  lines, depths 1-380 ft, the same levels and maximum as the 224 FWP lines already held for Flathead Lake, only split into more
+  fragments). The new source: ArcGIS Online "GLAC Logging Lake Bathymetry" (National Park Service, Glacier NP Crown of the
+  Continent Research Learning Center citizen science; services1.arcgis.com/fBc8EJBxQRMcHlei, layer 1, 13 polygons, EPSG 3857).
+  `load/lake_depth_load.py` gained `glaclog`: `DepthFt` 0, 20 ... 198 plus 96, read as feet, stored as `area` rows, name
+  `Logging Lake`, state MT, no year. MY FIRST READING WAS WRONG: I called the polygons nested (each deeper one inside the shallower
+  one, like BCFISH / AKADFG) because my check unioned the rings and so filled the holes; with the holes counted they are DISJOINT
+  depth zones (12 of 13 have a hole, only the 198 ft core has none; together they cover 4.53 km2, the whole lake), the same shape
+  as PADCNR, so `depth_to_m` stays NULL and DepthFt is probably each zone's shallow edge; two zones carry 80 ft and one 96 ft
+  (separate pockets). Tested in a throwaway database (13 rows, 0-60.35 m, 0 invalid, reload idempotent), then applied with the
+  binary log on: GLACLOG 13 rows, depth sum 388.31 m; droplet listing matches mysql-local exactly, replication clean. Table
+  total 712,160 rows on 32 sources (US 327,712, area 2,098). `doc/lake_depth.md` updated.
+
+- 2026-12-22: **envmap `lake_depth`: Idaho checked, nothing loaded.** ArcGIS Hub searches (Idaho lake bathymetry, IDFG, Lake Pend
+  Oreille, Priest Lake, Coeur d'Alene, Lake Lowell, reservoir bathymetry) returned nothing relevant (only floodplain, wetland and
+  Washington Ecology layers). Lake Pend Oreille: USGS Scientific Investigations Map 3272 (USGS with IDFG, 2013, kokanee spawning
+  habitat) offers only a PDF report (8.3 MB), no GIS files; the 1996 USGS bathymetric map is a printed map in library catalogues.
+  No Priest Lake or Coeur d'Alene dataset found. IDFG or the USGS Idaho Water Science Center may hold digital files, not public.
+  No rows written, loader unchanged, table stays at 712,147 rows on 31 sources. `doc/lake_depth.md` updated.
+
+- 2026-12-22: **envmap `lake_depth`: Washington re-checked, Lake Roosevelt (Kettle Falls) loaded live.** Washington was already
+  loaded as ECYWA (2,776 Ecology lines, 210 lakes). Found and NOT loaded: Grant County "Bathymetry_Lakes" (287 lines on 20 lakes
+  such as Moses, Park, Soap, Soda and the Goose lakes), whose per-lake counts match the ECYWA rows already held, so it is the same
+  data; and Ecology's "Lake Bathymetry Elevation Bands" layer (2,632 polygons derived from the same contours). The new source:
+  ArcGIS Online `KettleFalls_Contours` (services2.arcgis.com/TGEC20q86HQAeMS6, 74 lines, EPSG 3857), 5 ft contours from the Bureau
+  of Reclamation 2010-11 survey of Franklin D. Roosevelt Reservoir (report SRH-2012-06), clipped by WDFW / the state Recreation and
+  Conservation Office to about 1 km around the Kettle Falls Marina for an invasive-species exercise. `load/lake_depth_load.py` gained
+  `kettlef`: depth = the layer's own `Depth_1290` (1,290 ft full pool minus the elevation contour); the reservoir level varies by
+  tens of feet and the contours are NAVD88, 2.5 ft above the 1,290 project datum (ASSUMPTION, publisher's convention kept); the 22
+  lines above full pool (1,295 ft and up) skipped, the 1,290 line is depth 0. Name `Lake Roosevelt`, ref `ROOSEVELT`, state WA,
+  year 2011; id = sha1(Id | shape). Tested in a throwaway database (52 rows, 0-41.15 m, 28 levels, 0 invalid, 6 multi-part, at
+  48.595-48.601 N, reload idempotent), then applied with the binary log on: KETTLEF 52 rows, depth sum 1,345.69 m; droplet
+  listing matches mysql-local exactly, replication clean. Table total 712,147 rows on 31 sources (US 327,699). The Browser pane
+  was unavailable this turn, so the ArcGIS Hub searches ran with curl. `doc/lake_depth.md` updated.
+
+- 2026-12-22: **envmap `lake_depth`: Oregon checked, Crater Lake loaded live.** No statewide or ODFW depth layer: ArcGIS Hub
+  searches (Oregon bathymetry, ODFW, Detroit Lake, reservoir depth) returned only marine and unrelated layers, and the state's
+  lake pages are fish-habitat layers. One real source: USGS Data Series 366 `con5m.zip`
+  (pubs.usgs.gov/ds/366/data/con5m.zip, 2.25 MB, confirmed on the data catalog page), the 5 m isobaths of Crater Lake made with
+  ESRI latticecontour from the 2000 multibeam survey (USGS DDS-72, with the National Park Service and UNH CCOM). Downloaded with
+  the user's yes into `F:\depth\craterlake`; 12,526 lines, UTM zone 10 WGS84 metres; `CONTOUR` = -5 ... -590. `load/lake_depth_load.py`
+  gained `crla`: depth = -CONTOUR (metres stated by the metadata; the zero is taken as the lake surface, which the metadata does
+  not state; the deepest 590 m fits the known maximum of about 594 m); reprojected with pyproj, simplified at the usual
+  0.00002 degrees (252,603 vertices became 146,077); 19 zero-length lines skipped. Name `Crater Lake`, ref `CRATERLAKE`, state
+  OR, year 2000; id = sha1(ALLCON5M_ | shape). Tested in a throwaway database (12,507 rows, 5-590 m, 118 levels, 0 invalid, on
+  the lake at 42.90-42.98 N, reload idempotent), then applied with the binary log on: CRLA 12,507 rows, depth sum 3,193,955 m;
+  the droplet listing matches mysql-local exactly, replication clean. Table total 712,095 rows on 30 sources (US 327,647).
+  `doc/lake_depth.md` updated.
+
+- 2026-12-22: **envmap `lake_depth`: Nevada checked, nothing loaded.** ArcGIS Hub searches (Nevada lake bathymetry, NDOW, Lake
+  Mead, Lake Tahoe, Pyramid, Walker, Lahontan) returned nothing usable: Tahoe gave only land elevation contours and shoreline
+  layers; the TRPA "Tahoe Contours" dataset has just two lake-level lines (6,219 and 6,210 ft), not depth contours; NDOW's
+  Fishable Waters layer lists waters with no depth. USGS has a Lake Tahoe bathymetry layer (coastal map catalog) and a data
+  release of topobathymetric elevation models for Pyramid and Walker lakes: single-lake rasters / polygons that would need
+  contouring, not opened or downloaded. No rows written, loader unchanged, table stays at 699,588 rows on 29 sources.
+  `doc/lake_depth.md` updated.
+
+- 2026-12-22: **envmap `lake_depth`: Arizona checked, nothing loaded.** ArcGIS Hub searches (Arizona lake bathymetry, AZGFD
+  contours, Roosevelt Lake, Saguaro Lake, reservoir depth contours) returned only the Lake Powell elevation contours (already
+  seen, not loaded) and unrelated layers (a University of Arizona depth-to-bedrock layer, a Reclamation contour layer for Kettle
+  Falls in Washington). Arizona Game and Fish's Recreational Access Arizona map has access, game management units and water
+  catchments but no depth contours; Roosevelt Lake depth maps exist only as vendor paper maps. A layer held by Reclamation, Salt
+  River Project or a county is not excluded. No rows written, loader unchanged, table stays at 699,588 rows on 29 sources.
+  `doc/lake_depth.md` updated.
+
+- 2026-12-22: **envmap `lake_depth`: Georgia (GADNR public fishing areas) loaded live.**
+  `load/lake_depth_load.py` gained `gadnr`: the Georgia DNR Wildlife Resources Division ArcGIS Online layer `PFA_Bathymetry`
+  (services6.arcgis.com/9QlSLDqa0P1cHLhu, layer 0, 201 lines, EPSG 3857, "bathymetry depth data for several state Public Fishing
+  Areas in Georgia"), found by an ArcGIS Hub search. Fields are only `Depth` and lengths: no lake name or number, so
+  `depth_lake_name` and `depth_lake_ref` are NULL, no year. The unit is not stated; FEET is assumed (values look like whole feet
+  or whole metres converted to feet: 1.7, 3.3, 6.6, 9.9 ...; deepest 28). Four lines are stored as -3 (sign dropped, as for
+  Indiana) and 8 as 0 (shoreline). Positions 30.81-32.39 N, -84.77 to -83.13 W (south Georgia). Tested in a throwaway database
+  (201 rows, 0 invalid, 10 multi-part, 0-8.53 m, reload idempotent), then applied with the binary log on: GADNR 201 rows,
+  depth sum 517.72 m; the droplet listing matches mysql-local exactly, replication clean. Table total 699,588 rows on 29
+  sources (US 315,140). The large Georgia reservoirs (Lanier etc.) have no public contour layer; only a USGS release for Randy
+  Poynter Lake and a paid vendor turned up. `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Colorado checked, nothing loaded.** The Colorado GIS hub (geodata.colorado.gov) and the CPW
+  hub (geodata-cpw.hub.arcgis.com) have no bathymetry, lake depth or reservoir contour layer; ArcGIS Hub searches (Colorado
+  reservoir bathymetry, Blue Mesa, CPW depth) returned only the Lake Powell elevation contours (Utah and Arizona, already seen
+  and not loaded). The USGS Colorado Water Science Center has surveys of single reservoirs (Clear Creek, Totten, Groundhog) as
+  reports and data releases, not a statewide layer. A layer held by a water district or Reclamation (Blue Mesa, Navajo) is not
+  excluded. No rows written, loader unchanged, table stays at 699,387 rows on 28 sources. `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Texas pilot (TWDB, 3 reservoirs) loaded live.**
+  `load/lake_depth_load.py` gained `twdb`: the Texas Water Development Board publishes a `Shapefiles.zip` per reservoir
+  survey on twdb.texas.gov (121 reservoirs have one, 115 with a contour-line shapefile; no REST service; about 25.8 GB of
+  zips in all, about 12 GB compressed for the contour files). The server allows HTTP range requests, so only the needed
+  members were fetched from inside the zips (zip central directory read first). Pilot: Lake Aquilla (2014), Lake Waxahachie
+  (2020), Inks Lake (2021). First attempt used the wrong files: the `<pool>ftcont` files (for example
+  `Aquilla14_537p5ftcont`) hold ONE contour at the conservation pool elevation (the shoreline outline), not depth contours;
+  the depth contours are the separate `...1ftcont` files (43.8, 11.2 and 22.8 MB compressed here; Belton's is 290 MB). The
+  outlines are kept as the source of the pool elevation: depth = pool elevation - `Contour` (feet above sea level, 1 ft
+  interval, State Plane feet from each `.prj`, reprojected with pyproj), so NO water level is assumed (unlike SALTN and
+  UTLAKE); the top contour of each file equals the pool elevation (537.5, 531.5 and 888 ft). Lines above the pool are
+  skipped (258 Aquilla lines at 538 ft) and the pool contour itself is depth 0 (517 Inks lines). Name = the reservoir,
+  reference = the TWDB folder key, `depth_year` = the survey year (the first source with years besides the agency layers),
+  state TX; source id = sha1(key | contour | shape). The loader reads the downloaded files from `F:\depth\twdb\cont` and has a
+  `TWDB` table of the three lakes. About 10 million source vertices became about 90,000 after the usual 2 m simplification.
+  Tested in a throwaway database (0 invalid shapes, positions on each lake, deepest 37.5, 48.5 and 62 ft, reload
+  idempotent), then applied with the binary log on: TWDB 2,191 rows (693 + 240 + 1,258; depth sum 7,433.09 m); the droplet's
+  per-source listing matches mysql-local exactly, replication clean. Table total 699,387 rows on 28 sources (US 314,939).
+  Going on to all 115 reservoirs would be a separate, larger job (about 12 GB download, the pool elevation read per
+  reservoir from its outline file, a file choice per reservoir because the names differ); a rough guess is 100,000 to
+  300,000 rows. `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Utah Lake loaded live.**
+  `load/lake_depth_load.py` gained `utlake` ("Utah Lake Contours", feature service UtahLakeBathymetry on services2.arcgis.com,
+  Mountainland Association of Governments, 239 lines, EPSG 26912; contours made from a Utah County lake DEM, so a regional
+  planning agency product and not a lake survey). The layer has `Contour` as an ELEVATION in feet above sea level (4,477 to
+  4,485, 1 ft interval) and states no water level. Depth is therefore DERIVED with an ASSUMED water surface of 4,489 ft
+  (`UTLAKE_SURFACE_FT`, the lake's usual compromise level): depth_ft = 4,489 - Contour, giving 4 to 12 ft against a known
+  maximum of about 14 ft. Support for the assumption, not proof: the 4 ft contours total about 118 km, close to the lake's
+  shoreline, and the deepest derived value is near the known maximum. The 4,485 contour (150 fragmented lines) could be a
+  shoreline cut of the DEM, in which case every depth is about 4 ft too deep. Name "Utah Lake", reference `UTAHLAKE`, state
+  UT, no year; source id = sha1(OBJECTID | shape). Tested in a throwaway database (0 invalid shapes, positions 40.06-40.36 N
+  and 111.91-111.74 W, reload idempotent), then applied with the binary log on: UTLAKE 239 rows (depth sum 350.15 m); the
+  droplet's per-source listing matches mysql-local exactly, replication clean. Table total 697,196 rows on 27 sources (US
+  312,748). Also seen and NOT loaded: Utah DNR "Great Salt Lake lakebed contours" (130 polygons by elevation from LiDAR, a 2020
+  university capstone; the lake level swings by feet, so depth is not well defined) and UPlan Map Center "Lake Powell
+  Bathymetry Elevation Contours" (16,179 lines made in 2021 from a USGS DEM; the level of the DEM is unknown and the reservoir
+  level varies widely). Either could be loaded if their water levels are supplied. `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Salton Sea (California) loaded live; Tennessee re-checked.**
+  `load/lake_depth_load.py` gained `saltn` (California Department of Fish and Wildlife, Region 6 Salton Sea Program,
+  "Bathymetric Contours (5 foot) - Salton Sea [ds386]", feature service biosds386_fnu on services2.arcgis.com, 905 lines, EPSG
+  3857; chosen after a scan of ArcGIS Hub for ready-made contour layers in the states without rows; Utah Lake and Lake Powell
+  contours were also seen, not loaded). The isolines come from Bureau of Reclamation soundings, generalized and hand-smoothed.
+  The layer has NO depth field (its description says depth was assigned): only `ELEVATION` / `CONTOUR` in feet relative to sea
+  level (-225 to -275; -9999 on the 723 shoreline arcs, `SHORE` = 'Y'). Depth is therefore DERIVED with an ASSUMED survey water
+  surface of -227 ft (`SALTN_SURFACE_FT`): depth_ft = -227 - elevation, giving 3 to 48 ft against the lake's known maximum of
+  about 51 ft; the 19 lines at -225 ft lie above that surface and are skipped as land; the shoreline arcs are depth 0. The lake
+  has since fallen, so these are historical depths. Name "Salton Sea", reference `SALTON`, state CA, no year; source id =
+  sha1(OBJECTID | shape). Tested in a throwaway database (0 invalid shapes, positions 33.09-33.53 N and 116.09-115.59 W, reload
+  idempotent), then applied with the binary log on: SALTN 886 rows (depth sum 1,375.84 m); the droplet's per-source listing
+  matches mysql-local exactly, replication clean. Table total 696,957 rows on 26 sources (US 312,509). Tennessee was
+  re-checked: the TWRA layer is unchanged at 541 lines on four lakes, the Hub shows no other Tennessee layer, and no public TVA
+  reservoir contours exist (nothing written). `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Kentucky checked, nothing loaded.** The state ArcGIS server (kygisserver.ky.gov, about 200
+  map services) has no bathymetry or depth layer: its water layers are NHD waterbody outlines and streams, regulated dams, water
+  utilities and the KDFWR access sites. ArcGIS Hub searches returned no Kentucky layers. The USGS bathymetry for single lakes
+  (Buckhorn Lake 2023, Bourbon Lake 2018) is XYZ point files, not contours, and contouring them would be derived data. No
+  public KDFWR depth layer was found. A layer held outside these services (for example by a reservoir operator) is not
+  excluded. Also re-checked and skipped at the user's request: Maine (only depth points and scanned maps, as before). No rows
+  written, loader unchanged, table stays at 696,071 rows on 25 sources. `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: West Virginia public fishing lakes loaded live.**
+  `load/lake_depth_load.py` gained `wvdnr` ("West Virginia Public Fishing Lake Contours", layer 9 of an ArcGIS Online feature
+  service on services9.arcgis.com, 53,244 lines on 72 lakes and reservoirs, EPSG 26917; found through the ArcGIS Hub
+  catalogue while checking Virginia). The layer's metadata names no publisher (it looks like West Virginia DNR public
+  fishing lake surveys but that is not confirmed) and states no unit: `Contour` (1 and up, no shoreline lines) is read as
+  FEET, an ASSUMPTION backed only by the deepest lakes (Summersville 262, Jennings Randolph 224, R.D. Bailey 140), plausible in
+  feet and impossible in metres. `LakeName` -> `depth_lake_name`; no lake number, no year; source id = sha1(lake | contour |
+  shape). Tested in a throwaway database (0 invalid shapes, positions 37.26-40.55 N and 82.42-78.15 W, reload idempotent), then
+  applied with the binary log on: 53,240 rows kept (4 zero-length lines skipped, none collapsed by the unique key), WVDNR depth
+  sum 366,203.42 m; the droplet's per-source listing matches mysql-local exactly, replication clean. Table total 696,071 rows
+  on 25 sources (US 311,623). `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Virginia checked, nothing loaded.** The DWR ArcGIS server (Public, HUB_Layers,
+  Shoreline_Data, Projects, VAFWIS folders) has no bathymetry or depth layer; its DWR_Public_Fishing_Lakes layer is shoreline
+  polygons only. The VGIN services (base layers, downloads, local submittals) have none either, ArcGIS Hub searches returned no
+  Virginia layers, and the Library of Congress reservoir bathymetric maps (Smith Mountain Lake, Lake Anna) are scans. A layer
+  held by a reservoir owner (a utility or city) is not excluded. The Hub search did list a "West Virginia Public Fishing Lake
+  Contours" layer, not opened. No rows written, loader unchanged, table stays at 642,831 rows on 24 sources.
+  `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Delaware public ponds loaded live.**
+  `load/lake_depth_load.py` gained `dnrec` (DNREC Division of Fish and Wildlife "State of Delaware Pond Maps for public
+  fishing", layer 5 "Bathymetry" of the Hydrology/DE_Public_Ponds MapServer on enterprise.firstmap.delaware.gov, 769 lines on
+  25 ponds, EPSG 3857; the server answered 500 at the first page size and the loader halved it). `LABEL` is the contour
+  depth; the layer states no unit, so FEET is an ASSUMPTION (the labels run from 1 to about 1 above each pond's `MAXDEPTH` of
+  4 to 10 in layer 7 "Ponds", whose areas are in acres). `POND` is a short name; `DNREC_NAMES` maps it to the full name of layer
+  7 where certain ("Concord Depth" -> Concord Pond, "Ingram" -> Ingrams Pond ...); "McCauley" is kept as given because layer 7
+  has only McColley Pond. One line with no pond or label is skipped; the 51 sounding points (layer 0) are not loaded (the table
+  has no point kind). No lake number, no year; source id = sha1(pond | label | shape). Tested in a throwaway database (0
+  invalid shapes, positions 38.51-39.63 N and 75.74-75.29 W, reload idempotent), then applied with the binary log on: 768 lines
+  read, 8 identical Raccoon Pond lines collapsed by the unique key, DNREC 760 rows (depth sum 843.45 m); the droplet's
+  per-source listing matches mysql-local exactly, replication clean. Table total 642,831 rows on 24 sources (US 258,383).
+  `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Nunavut checked, nothing loaded.** ArcGIS Hub searches for Nunavut bathymetry, lake depth
+  and Baker Lake returned no Nunavut layers, and a web search found no Government of Nunavut lake depth dataset (the only
+  Nunavut hit was a GEBCO seafloor contour shapefile for Frobisher Bay). The Nunavut government's own data pages were not
+  opened, so a layer held only there, or a federal survey of a single lake, is not excluded. No rows written, loader
+  unchanged, table stays at 642,071 rows on 23 sources. `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Northwest Territories checked, nothing loaded.** ArcGIS Hub searches for NWT bathymetry,
+  Great Slave Lake, Great Bear Lake and Yellowknife depths returned no NWT layers, and a web search found no NWT government
+  depth dataset (only the 1:1,000,000 land contours of the 2002 NWT digital atlas). The NWT Centre for Geomatics site was not
+  opened directly, so a layer held only there, or a Canadian Hydrographic Service chart, is not excluded. No rows written,
+  loader unchanged, table stays at 642,071 rows on 23 sources. `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Yukon checked, nothing loaded.** A Yukon Environment document on open.yukon.ca says the
+  Yukon bathymetry maps (1970s-80s surveys, contours hand-interpolated from as few as a dozen points) were removed from
+  distribution for poor accuracy; Carleton's GIS library lists Yukon lake bathymetry as scanned maps only; GeoYukon
+  Waterbodies - 1M is an outline with no depths. The open data portal's own search returned a 404 from the browser, so a
+  current layer there is not excluded. No rows written, loader unchanged, table stays at 642,071 rows on 23 sources.
+  `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Prince Edward Island checked, nothing loaded.** The ArcGIS Hub search for PEI
+  bathymetry, pond bathymetry and lake depth returned no PEI layers; the province's published contour layers (2 m and 10 m)
+  are land elevation. The provincial open data portal could not be opened from the browser, so a layer held only there is
+  not excluded. Labrador was covered by the Newfoundland and Labrador check. No rows written, loader unchanged, table stays
+  at 642,071 rows on 23 sources. `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Newfoundland and Labrador checked, nothing loaded.** The province's FFA GeoHub has no
+  bathymetry, lake depth or pond depth layer (its FAL Land Cover layer has lake and pond shorelines only). The bathymetry
+  that exists is offshore (federal Newfoundland-Labrador shelves compilation, CPAWS-NL layer). Pond surveys exist only as
+  single reports or papers (Five Mile Pond West 1973, Tipping's Pond), not contour files. A layer held outside GeoHub (for
+  example by the Inland Fish and Wildlife Division) cannot be fully excluded. No rows written, loader unchanged, table stays
+  at 642,071 rows on 23 sources. `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Rhode Island and Maine checked, nothing loaded.** Rhode Island: RIDEM publishes
+  pond bathymetry only as PDFs, its Topo_Contours layer is land elevation, and the RIGIS server returned no service listing,
+  so a hidden layer cannot be fully excluded. Maine: the MaineDEP Lakes Data MapServer (layer 2 "Depth Points") has 147,755
+  sounding points (DEPTHM, DEPTHF, MIDAS) digitized from IFW depth maps, which are per-lake scanned PDFs; these are points,
+  not contours, and `lake_depth` has only `line` and `area` kinds, so they were skipped (a point kind would need a schema
+  decision). No rows written, loader unchanged, table stays at 642,071 rows on 23 sources. `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Lake Champlain (approximate contours) loaded live.**
+  `load/lake_depth_load.py` gained `champ` ("LakeChamplain_bathymetry_approximated_contours", layer 8 of the
+  Bathymetry_Hydrology_WFL1 feature service on ArcGIS Online, publisher account `dcohn_limno`, 7,163 lines, EPSG 3857).
+  NOT an agency source: the publisher interpolated the contours from VCGI's Lake Champlain depth points and marks them "for
+  illustration only, not for navigation". `Contour` is in FEET at a 1 ft interval; the layer does not state its sign, so the
+  reading is an ASSUMPTION: negative values are depth below the lake surface (depth = -Contour, deepest -392 ft = 119.48 m
+  off Burlington, matching the lake's roughly 400 ft maximum), 0 is the shoreline (98 lines), and the 1,033 positive lines
+  (up to +78 ft) are land above the lake and are skipped. Pages are read in the layer's own EPSG 3857 (asking for
+  `outSR=4326` put every line at 0,0 because `layer_crs` reads the layer, not the page). The lake is shared by Vermont, New
+  York and Quebec: `depth_country` by the nearest country polygon of `map_zone` as for the Great Lakes (6,102 US, 28 CA),
+  `depth_state` NULL; name "Lake Champlain", reference `CHAMPLAIN`, source id the layer's `Id`, no year. Tested in a
+  throwaway database (0 invalid shapes, positions on the lake, reload idempotent), then applied with the binary log on:
+  CHAMP 6,130 rows (depth sum 150,313.21 m), the droplet's per-source listing matches mysql-local exactly, replication
+  clean. Table total 642,071 rows on 23 sources. Also checked and not loaded: New York (no statewide or DEC layer; only
+  per-reservoir USGS releases for New York City reservoirs with no contour files) and the rest of Vermont (no layer; VCGI's
+  bathymetry is a vector tile layer, not opened). `doc/lake_depth.md` updated.
+- 2026-12-22: **envmap `lake_depth`: Massachusetts inland lakes loaded live.**
+  `load/lake_depth_load.py` gained `madfw` (MassWildlife / MassGIS "Inland Bathymetry", DFWBATHY_ARC, feature service
+  MassWildlife_Inland_Bathymetry layer 0 on arcgisserver.digital.mass.gov, 27,989 lines, EPSG 26986; the shapefile download is
+  1 GB, so the service is read; the server returns 500 at large pages and the loader halves the page size). `DEPTH` is
+  FEET (documented by MassGIS); 0 marks a shoreline or island (`SHORE` = 1). `NAME` is the name, `PALIS_ID` (Ponds and
+  Lakes Information System) the reference, no year. Only lakes and ponds with public access are mapped. The lines are
+  mostly tiny 2 to 3 vertex segments, and 8,620 of the 27,989 become exact copies of another line after the 2 m
+  simplification (same lake, depth, shoreline flag and shape), so the unique key on (source, source id) keeps 19,369
+  rows; nothing is lost on a map. 265 lake references / 264 names, 0 to 33.53 m (Wachusett Reservoir deepest), 740 rows
+  at depth 0. Tested in a throwaway database (0 invalid shapes, positions inside Massachusetts, reload idempotent), then
+  applied with the binary log on: MADFW 19,369 rows (depth sum 96,348.07 m), mysql-local and the droplet match,
+  replication clean. Table total 635,941 rows on 22 sources. `doc/lake_depth.md` updated with the source.
+- 2026-12-22: **envmap `lake_depth`: Pennsylvania state park lakes loaded live.**
+  `load/lake_depth_load.py` gained `padcnr` (Pennsylvania DCNR "State Park Lakes Depth (Ft)",
+  StateParkLakesBathymetryPolygons MapServer layer 0 on maps.dcnr.pa.gov, 980 polygons in 49 state parks, EPSG 3857): state
+  park lakes only, not statewide; the Fish and Boat Commission services have no contour layer. `Depth` is FEET (the layer's
+  name says so; 0 to 140). The polygons of one lake do not overlap (checked on one park), so each is a depth ZONE (band),
+  not a nested all-water-at-least-this-deep slice like BCFISH / AKADFG; the layer does not say whether `Depth` is the zone's
+  top edge, bottom edge or width, so rows are `depth_kind` 'area' with `depth_m` = Depth and `depth_to_m` NULL. `PARK_NAME`
+  (the state park, not a lake name) is the name, `ICSORG` (DCNR organisation code) the reference, no year. Same polygon
+  repair as `akadfg`; 4 polygons skipped as too small or degenerate. Tested in a throwaway database (0 invalid shapes,
+  positions inside Pennsylvania, reload idempotent), then applied with the binary log on: PADCNR 976 rows (depth sum
+  4,734.88 m), mysql-local and the droplet match, replication clean. Table total 616,572 rows on 21 sources.
+  `doc/lake_depth.md` updated with the source and the band rule.
+- 2026-12-22: **envmap `lake_depth`: Ohio inland lakes loaded live.**
+  `load/lake_depth_load.py` gained `ohdow` (Ohio DNR Division of Wildlife "Lake Bathymetry", DOW_Lakes_Bathymetry
+  MapServer layer 0 on gis.ohiodnr.gov, 2,809 contour lines on 134 lakes, EPSG 3857). `DEPTH` is a negative whole number
+  (-1 to -110) and the layer states no unit: FEET is assumed. `LAKE_NAME` is the name; `DIV_NUM` is the constant 740 (the
+  Division's code), so no lake reference is stored; no shoreline lines (the lake outlines in layer 1 are not loaded), no
+  year. Lake Erie is not taken from Ohio's coastal service; NOAAGL already covers it. Tested in a throwaway database
+  (0 invalid shapes, positions inside Ohio, reload idempotent), then applied with the binary log on: OHDOW 2,809 rows
+  (depth sum 13,897.03 m), mysql-local and the droplet match. After the load the droplet-to-local replica threads of
+  channel `envmap` were found stopped with no error (cause unknown); `START REPLICA FOR CHANNEL 'envmap'` was run on
+  mysql-local, it caught up (545 s behind to 0) and both threads run. Table total 615,596 rows on 20 sources. Also
+  checked and not loaded: New Brunswick (the Contours layer is empty; only depth points and a raster) and Nova Scotia
+  (lake maps are PDFs).
+- 2026-12-22: **envmap `lake_depth`: Michigan inland lakes loaded live.**
+  `load/lake_depth_load.py` gained `midnr` (Michigan DNR Institute for Fisheries Research "Michigan Inland Lake Contours",
+  DNRHydrologyOPENDATA FeatureServer layer 1, 25,492 lines, EPSG 3078; 2,166 lake keys / 1,522 names). The layer gives
+  `MinDepth` and `MaxDepth` and states no unit: FEET is assumed (0 to 250). Equal values = a contour at that depth;
+  different values (9,809 lines) are stored as `depth_m` = the smaller and `depth_to_m` = the larger (the contour lies in
+  that range; for lines `depth_to_m` therefore means a range, not a band); a 0 beside a real depth (7,536 lines have
+  `MaxDepth` 0) is read as a missing bound, so `depth_m` = the real depth; 1,411 lines are 0 to 0 and stay at depth 0.
+  `NewKey` ("30-259") is the lake reference, `Name` (else `GNISName`) the name, `GlobalID` the id, no year (the dates
+  are 2025 record dates). Tested in a throwaway database (0 invalid shapes, positions inside Michigan, reload
+  idempotent), then applied with the binary log on: MIDNR 25,492 rows (depth sum 142,970.18 m), mysql-local and the
+  droplet match, replication clean. Table total 612,787 rows on 19 sources. Saskatchewan and Manitoba were checked and
+  not loaded: Saskatchewan's only vector set (Qu'Appelle 2008) is land elevation, Manitoba's contours exist only as
+  vector tiles without a depth on each line. `doc/lake_depth.md` updated with the source and the range rule.
+- 2026-12-22: **envmap `lake_depth`: Alberta loaded live; `doc/lake_depth.md` written.**
+  `load/lake_depth_load.py` gained `abags` (Alberta Geological Survey / AER "Alberta Lake Bathymetry", the hosted feature
+  layer behind ags.aer.ca "Lake Bathymetry Data": 3,375 contour lines on 166 lake names, 169 lakes in the dataset, the layer's
+  own 10TM NAD83 projection, read as WGS 84 with `outSR=4326`). `CALC_DEP_M` is the depth in metres (the layer's `CONTOUR` is
+  the elevation m asl and is not used); `BATHYMETRY_DIG_NUM` ("DIG 2008-0535") is the lake reference; no shoreline lines, no
+  year. Open Government Licence - Alberta. Tested in a throwaway database (0 invalid shapes, positions inside Alberta,
+  reload idempotent; 1 identical line collapsed), then applied with the binary log on: ABAGS 3,374 rows (depth sum
+  34,728.74 m), mysql-local and the droplet match, replication clean. Table total 587,295 rows on 18 sources.
+  New `doc/lake_depth.md` describes how the isolines are stored and drawn: columns, line versus area rows, SRID 4326
+  latitude-longitude axis order and GeoJSON output, units and assumptions, the bounding-box query, the sources and known limits.
+- 2026-12-22: **envmap `lake_depth`: Alaska (50 Anchorage-area lakes) loaded live.**
+  `load/lake_depth_load.py` gained `akadfg` (ADF&G "Lake_Bathymetry" MapServer layer 1 on gis.adfg.alaska.gov, 998 depth
+  polygons on 50 lakes around Anchorage / JBER, Alaska Albers): a small subset, not statewide. The DNR "LakeBathymetry"
+  layer was checked and is points with a maximum depth only, so it is not used. `Depth` is the polygon's depth and the
+  layer states no unit: FEET is assumed (0 to 80). Stored as `depth_kind` 'area', `depth_m` = depth, `depth_to_m` NULL
+  (open-ended, as BCFISH); `Lake` is the name, no lake number, no year. `line_pages` gained `poly=True` for polygon layers.
+  Shapes are snapped to 1e-6 degree and closed by 2e-7 (parts or holes that only touch at a point are invalid in MySQL;
+  a shape that would vanish keeps its outline); 11 polygons under about 0.1 m2 are skipped. Tested in a throwaway
+  database (0 invalid shapes, reload idempotent), then applied with the binary log on: AKADFG 987 rows (depth sum
+  3,228.47 m), mysql-local and the droplet match, replication clean.
+- 2026-12-22: **envmap `lake_depth`: Montana loaded live.**
+  `load/lake_depth_load.py` gained `mtfwp` (Montana FWP "Lakes Bathymetry" on fwp-gis.mt.gov, hydrography MapServer layer 4,
+  25,512 lines of Bureau of Reclamation, FWP and DEQ surveys, EPSG 3857; the server needs pages of 125 lines or fewer).
+  `CONTOUR` is the depth and the layer states no unit: FEET is assumed (depths 0 to 450). `TYPE` C/c = contour, S/s/I =
+  shore or island shore (stored at depth 0, 2,692 lines); `LLID` is the lake reference, `LAKENAME` the name, id =
+  `GLOBALID`, no year (the date fields are record dates). 1 line unusable, 959 lake numbers under 704 names. Tested in a
+  throwaway database (0 invalid shapes, reload idempotent), then applied with the binary log on: MTFWP 25,511 rows (depth
+  sum 331,192.86 m), mysql-local and the droplet match, replication clean.
+- 2026-12-22: **envmap `lake_depth`: Cook County, Illinois loaded live.**
+  `load/lake_depth_load.py` gained `cookil` (Cook County GIS "bathmetrySurveyData" MapServer, layer 4 = 1 ft contours,
+  60,131 lines on 175 survey lake numbers / 193 names, EPSG 3435). `Depth` is in feet, 0 = shoreline (8,452 lines);
+  `lake_id` of the layer is kept as the lake reference, `collection_year` gives the year (2022 to 2026, none NULL).
+  Includes river reaches ("DES PLAINES RIVER REACH nn"). The 2 ft layer 0 is not loaded (all its BathIDs are in layer 4)
+  and neither is the shoreline layer 1. Tested in a throwaway database (0 invalid shapes, reload idempotent), then applied
+  with the binary log on: COOKIL 60,131 rows (depth sum 108,601.54 m), mysql-local and the droplet match, replication clean.
+- 2026-12-22: **envmap `lake_depth`: Florida (35 LAKEWATCH lakes) loaded live.**
+  `load/lake_depth_load.py` gained `fllw` (UF/IFAS LAKEWATCH "Florida Lake Contours" subset on Florida GIO, layer 1, 489
+  lines on 35 lakes, EPSG 4326): not a statewide set. `CONTOUR` is the depth, 0 = shoreline; the layer states no unit and
+  FEET is assumed (depths 0 to 55), so verify before relying on it. `NAME` carries the county ("Lake Brooklyn Clay") and
+  is stored whole; no lake number, no year. Tested in a throwaway database (0 invalid shapes, reload idempotent), then
+  applied with the binary log on: FLLW 489 rows (depth sum 1,768.64 m), mysql-local and the droplet match.
+- 2026-12-22: **envmap `lake_depth`: Nebraska loaded live.**
+  `load/lake_depth_load.py` gained `ngpc` (Nebraska Game and Parks "Lake Contours", layer 0 "Depth (ft)", 6,143 lines on 155
+  lake names, Web Mercator; `Depth` in feet, 0 = shoreline; 2 lines have no name; no lake number, no year). Tested in a
+  throwaway database (0 invalid shapes, reload idempotent), then applied with the binary log on: NGPC 6,143 rows (depth sum
+  26,374.08 m); mysql-local and the droplet match (the droplet needed about 30 s to catch up), replication 0 s behind.
+- 2026-12-22: **envmap `lake_depth`: North Dakota loaded live.**
+  `load/lake_depth_load.py` gained `ndgnf` (North Dakota Game and Fish map service `GNF_LakeContoursCached`: layer 0, 4,765
+  lines on 270 lakes, and layer 4, Lake Sakakawea, 45 lines; depth in feet from `CONTOUR`, 0 = shoreline; ref = the 3-digit
+  `LAKE` number, no year). The server answers HTTP 500 for Sakakawea's lines at full precision, so layer 4 is read with
+  `maxAllowableOffset` 2 (no coarser than the 2 m simplification); `line_pages` gained an `extra` parameter for it. Zero-length
+  parts of the simplified multi-part lines are dropped (they made 24 Sakakawea lines invalid in MySQL). Tested in a
+  throwaway database (0 invalid shapes, reload idempotent), then applied with the binary log on: NDGNF 4,810 rows (depth sum
+  18,012.10 m), mysql-local and the droplet match, replication 2 s behind.
+- 2026-12-22: **envmap `lake_depth`: Tennessee (four TWRA lakes) loaded live.**
+  `load/lake_depth_load.py` gained `twra` (TWRA "Lake Bathymetry Contours", `BathymetryLines`, 541 lines, EPSG 4326): only
+  Laurel Hill, Shellcracker, Woodhaven and New Lake, not a statewide set. `Name` is `<n>ft` (feet) or `Shoreline` (0);
+  no lake number, no year. Tested in a throwaway database (0 invalid shapes, reload idempotent), then applied with the
+  binary log on: TWRA 541 rows (depth sum 1,737.18 m), mysql-local and the droplet match, replication 2 s behind.
+- 2026-12-22: **envmap `lake_depth`: New Jersey and New Hampshire loaded live.**
+  `load/lake_depth_load.py` gained `njdep` (NJ DEP "Lake Bathymetry Contours in New Jersey", 1,492 lines, 88 water-body
+  names, metres, EPSG 3424, year from `DATESAMP`, id = `GLOBALID`, no lake number; the layer is ~310 MB of geometry) and
+  `nhdes` (NH DES / Fish and Game "Bathymetry - Lakes (Lines)" on UNH GRANIT, 9,285 lines, feet, EPSG 3437; BATHYMETRY and
+  SHORELINE kept, 2 CLOSURE / TRIBUTARY lines skipped; ref = `au_id`, no year). Both tested in a throwaway database (0
+  invalid shapes, reload idempotent), then applied with the binary log on. Live rows: NJDEP 1,492, NHDES 9,239 (43
+  identical lines merged); mysql-local and the droplet match, replication 0-1 s behind.
+- 2026-12-22: **envmap `lake_depth`: Ontario, Indiana, Connecticut, Washington, British Columbia, Great Lakes and Quebec loaded live.**
+  `load/lake_depth_load.py` gained eight sources: `lio` (Ontario LIO bathymetry, `LIOBATH`), `indnr` (`INDNR`), `ctdeep`
+  (`CTDEEP`, island and marsh arcs skipped), `ecywa` (`ECYWA`), `bcfish` (`BCFISH`, depth bands as `area` rows with NULL
+  `depth_to_m`, 15 island polygons with the 99999 placeholder skipped), `noaagl` (`NOAAGL`: NOAA NCEI Erie, Huron, Michigan,
+  Ontario; country per line = nearest land polygon of `map_zone`; Lake Superior has no contour file, not loaded) and `gblq`
+  (`GBLQ`, Quebec GeoPackage `isobathes_l`, own WKB reader for MultiCurve / arcs). Paged REST reads halve the page on
+  failure and cache pages. Each source was tested in a throwaway database (0 invalid shapes, reload idempotent where
+  rerun), then applied with the binary log on. mysql-local and the droplet match, replication 0 s behind. Live rows:
+  BCFISH 122, CTDEEP 7,089, ECYWA 2,776, GBLQ 41,903, INDNR 10,255, LIOBATH 251,043, MNDNR 45,700, NOAAGL 115,690.
+  `lake_id` is still NULL on every row (matching to water bodies not done); the country split of the Great Lakes is a
+  nearest-land heuristic; hash source ids mean a changed re-release adds rows beside the old ones.
+- 2026-12-21: **envmap `lake_depth`: depth contours of lakes (US + Canada), first source Minnesota DNR.**
+  New envmap-only table `lake_depth` (one row per contour line or depth band; `depth_m` in metres, `lake_id` NULL until
+  matched, `depth_lake_ref` = the source's own lake number, unique per `depth_source` + `depth_source_id`).
+  `load/lake_depth_load.py mndnr` reads the DNR "Lake Bathymetric Contours" REST layer (46,314 lines, feet, EPSG 26915),
+  skips 547 contours above the water, converts to metres. Tested in a throwaway database: 45,760 rows written (45,700
+  after identical-shape duplicates merge, 2,011 DOW lakes, max 152.4 m, 0 invalid, 59 MB), reload idempotent.
+  Tests: `unit_test@EnvmapLakeDepth.sql` (3); `unit_test@EnvmapSchema.sql` now expects 9 tables (not run yet).
+  Applied to mysql-local envmap and the droplet 2026-12-21 (verified, replicated).
+
+- 2026-12-16: **TR_UPD_Tributaries no longer clears the zone of linked river ends.**
+  Any update of a lake's Tributaries row copied its zone onto the river ends linked to it, and wrote NULL when the lake
+  was in another state, had no State (Atlantic Ocean) or had no zone: a no-op update of the Atlantic mouth row erased 25
+  zoned river mouths on CTRL, and production zone runs for GA and ID erased zones in FL and OR. The copy now happens only
+  for a same-state lake that has a zone; otherwise the river end keeps its own. Elevation copy unchanged.
+  Tests: `unit_test@TributaryZoneTrigger.sql` (4; 1-3 failed before the fix). Applied on CTRL and production.
+
 - 2026-12-15: **envmap `park`: the rest of PAD-US 4.1 (Easement, Designation, Proclamation, Marine).**
   `park_load.py padus --class easement|designation|proclamation|marine|rest` reads USGS's public combined PAD-US 4.1
   feature service on ArcGIS Online (`Protection_Mechanism_Category_PADUS`, all five classes in one layer, FeatClass
@@ -2338,3 +2828,7 @@ Added sp_lake_description_save for Core NativeLakeDescriptionCommands, preservin
   (no schema change). 4 tests, each isolated in its own `BEGIN TRAN…ROLLBACK TRAN…GO` block with its
   own fixture (slot-1 news returned with title/source; slots 2 & 3 also matched; unpublished excluded
   and unrelated fish empty; capped at 10 rows, newest by `news_stamp` kept). All pass via `autorun.bat`.
+
+## 2026-12-28 (database sizes)
+
+`dbo.DatabaseSize`, `sp_database_size_report`, `fn_database_size_list` for the stats page "Databases and sizes" tab; live databases: run `mssql/deploy_database_size.sql`. Applied on CTRL envionx only.

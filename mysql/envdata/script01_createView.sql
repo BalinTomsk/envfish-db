@@ -141,3 +141,25 @@ SELECT d.station_id AS sid, d.dt, d.n AS readings
      , d.q_mean AS discharge, d.level_mean AS level, d.turbidity_mean AS turbidity, d.oxygen_mean AS oxygen, d.ph_mean AS ph
      , d.stamp
   FROM water_reading_day d;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- v_water_forecast_issue: every kept forecast with its observed value, for scoring by lead day.
+-- Called by: operations (accuracy checks).
+-- ------------------------------------------------------------------------------------------------------------
+CREATE OR REPLACE VIEW v_water_forecast_issue AS
+SELECT f.station_id AS sid, s.mli, f.param, f.issue_dt, f.dt, f.lead_day, f.value, f.lo, f.hi, f.skill, f.observed
+     , f.model_version, f.stamp
+  FROM water_forecast f
+  JOIN station s ON s.station_id = f.station_id;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- v_water_forecast_day: per station, day and parameter, the NEWEST forecast. discharge m3/s, level m, local standard
+-- days. The caller filters WHERE sid = ? AND dt BETWEEN ? AND ? (a primary-key range).
+-- Called by: no application yet (meant for env_service's forecast plot).
+-- ------------------------------------------------------------------------------------------------------------
+CREATE OR REPLACE VIEW v_water_forecast_day AS
+SELECT f.station_id AS sid, f.dt, f.param, f.issue_dt, f.lead_day, f.value, f.lo, f.hi, f.skill, f.observed
+     , f.model_version, f.stamp
+  FROM water_forecast f
+ WHERE NOT EXISTS (SELECT 1 FROM water_forecast n
+                    WHERE n.station_id = f.station_id AND n.param = f.param AND n.dt = f.dt AND n.issue_dt > f.issue_dt);

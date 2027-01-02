@@ -300,3 +300,44 @@ CREATE TABLE park
     CONSTRAINT CK_park_iucn CHECK (park_iucn IS NULL OR park_iucn IN ('Ia', 'Ib', 'II', 'III', 'IV', 'V', 'VI')),
     CONSTRAINT CK_park_area CHECK (park_area_sq_km IS NULL OR park_area_sq_km >= 0)
 ) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- lake_depth: depth contours of lakes (US and Canada), one row per contour line or depth polygon. envmap-only (not in
+--   MSSQL), added 2026-12-21. Loader: load/lake_depth_load.py (first source: Minnesota DNR, MN).
+--   lake_id: the FishFind water body (dbo.lake.Lake_id), NULL until matched (envmap has no lake table; the match is
+--   made against the source's own lake number, see depth_lake_ref, and written by a later step).
+--   depth_lake_ref: the source's own lake id ('MN' DNR DOW number '48000200'), so a contour is matched to a water body
+--   by its state id and a reload keeps the match. depth_lake_name: the source's lake name.
+--   depth_m: depth in metres, positive downwards (source feet x 0.3048, rounded to 1 cm). 0 = the shoreline.
+--   depth_kind: 'line' (a contour line, depth_shape LINESTRING / MULTILINESTRING) or 'area' (the water between two
+--   contours, POLYGON / MULTIPOLYGON; depth_to_m then holds the deeper bound and depth_m the shallower one; NULL when the
+--   area is open-ended: all water at least depth_m deep, as in the BC slices).
+--   depth_country 'US' / 'CA'; depth_state the state / province code. depth_source + depth_source_id: where the row came
+--   from ('MNDNR' + a hash of lake number, depth and shape; 'LIOBATH' + the OGF_ID of Ontario LIO), unique, so a reload replaces a contour instead of adding
+--   a copy. depth_year: survey / map year when the source says. depth_shape: SRID 4326, x = longitude on load.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE lake_depth
+(
+    lake_depth_id      INT           NOT NULL AUTO_INCREMENT,
+    lake_id            CHAR(36)      NULL,
+    depth_lake_ref     VARCHAR(40)   NULL,
+    depth_lake_name    VARCHAR(255)  NULL,
+    depth_country      CHAR(2)       NOT NULL,
+    depth_state        VARCHAR(3)    NULL,
+    depth_kind         VARCHAR(4)    NOT NULL,
+    depth_m            DECIMAL(7,2)  NOT NULL,
+    depth_to_m         DECIMAL(7,2)  NULL,
+    depth_year         SMALLINT      NULL,
+    depth_source       VARCHAR(10)   NOT NULL,
+    depth_source_id    VARCHAR(64)   NOT NULL,
+    depth_shape        GEOMETRY      NOT NULL SRID 4326,
+    depth_stamp        DATETIME(6)   NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+    CONSTRAINT PK_lake_depth PRIMARY KEY (lake_depth_id),
+    UNIQUE KEY UK_lake_depth_source (depth_source, depth_source_id),
+    KEY IX_lake_depth_lake (lake_id, depth_m),
+    KEY IX_lake_depth_ref (depth_source, depth_lake_ref),
+    SPATIAL INDEX SIDX_lake_depth (depth_shape),
+    CONSTRAINT CK_lake_depth_country CHECK (depth_country IN ('US', 'CA')),
+    CONSTRAINT CK_lake_depth_kind CHECK (depth_kind IN ('line', 'area')),
+    CONSTRAINT CK_lake_depth_m CHECK (depth_m >= 0 AND (depth_to_m IS NULL OR depth_to_m >= depth_m))
+) TABLESPACE = envmap ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;

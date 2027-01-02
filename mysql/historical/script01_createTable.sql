@@ -1,0 +1,571 @@
+-- historical: archive of envdata water and weather state on CTRL mysql-local.
+-- One way, envdata -> historical. Nothing here is ever deleted, while envdata keeps about 30 days.
+-- Rows are keyed by mli (station_id is only unique on the node that made it).
+-- MySQL cannot replicate a server to itself, so scheduled events copy the rows.
+-- sql_log_bin = 0 everywhere: the archive stays on CTRL and never goes to the droplet.
+-- Table files live in V:\db\mysql\historical, mounted in mysql-local as /var/lib/mysql-historical and listed in
+-- --innodb-directories. A partition added later needs the same DATA DIRECTORY.
+SET SESSION sql_log_bin = 0;
+CREATE DATABASE IF NOT EXISTS historical CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+USE historical;
+
+CREATE TABLE IF NOT EXISTS station (
+  mli varchar(64) NOT NULL PRIMARY KEY,
+  ws_id char(36) NOT NULL, country char(2) NOT NULL, state char(2), lat double NOT NULL, lon double NOT NULL,
+  tz int, loc_type int NOT NULL, loc_name varchar(255) NOT NULL, lake_id char(36), lake_name varchar(64) NOT NULL,
+  elevation int, agency varchar(128),
+  first_seen datetime NOT NULL, last_seen datetime NOT NULL
+) DATA DIRECTORY = '/var/lib/mysql-historical';
+
+CREATE TABLE IF NOT EXISTS water_reading (
+  mli varchar(64) NOT NULL, ts datetime NOT NULL,
+  discharge double, elevation double, turbidity double, oxygen double, ph decimal(4,2), velocity double,
+  pressure_mm decimal(5,1), precipitation double, wind double, winddir smallint, humidity double,
+  phycocyanins double, chlorophylls double, nitrate double, chloride double, phycoerythrin double, salinity double,
+  PRIMARY KEY (mli, ts)
+)
+PARTITION BY RANGE COLUMNS (ts) (
+  PARTITION p_old VALUES LESS THAN ('2026-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202601 VALUES LESS THAN ('2026-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202602 VALUES LESS THAN ('2026-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202603 VALUES LESS THAN ('2026-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202604 VALUES LESS THAN ('2026-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202605 VALUES LESS THAN ('2026-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202606 VALUES LESS THAN ('2026-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202607 VALUES LESS THAN ('2026-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202608 VALUES LESS THAN ('2026-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202609 VALUES LESS THAN ('2026-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202610 VALUES LESS THAN ('2026-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202611 VALUES LESS THAN ('2026-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202612 VALUES LESS THAN ('2027-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202701 VALUES LESS THAN ('2027-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202702 VALUES LESS THAN ('2027-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202703 VALUES LESS THAN ('2027-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202704 VALUES LESS THAN ('2027-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202705 VALUES LESS THAN ('2027-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202706 VALUES LESS THAN ('2027-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202707 VALUES LESS THAN ('2027-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202708 VALUES LESS THAN ('2027-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202709 VALUES LESS THAN ('2027-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202710 VALUES LESS THAN ('2027-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202711 VALUES LESS THAN ('2027-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202712 VALUES LESS THAN ('2028-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202801 VALUES LESS THAN ('2028-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202802 VALUES LESS THAN ('2028-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202803 VALUES LESS THAN ('2028-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202804 VALUES LESS THAN ('2028-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202805 VALUES LESS THAN ('2028-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202806 VALUES LESS THAN ('2028-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202807 VALUES LESS THAN ('2028-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202808 VALUES LESS THAN ('2028-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202809 VALUES LESS THAN ('2028-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202810 VALUES LESS THAN ('2028-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202811 VALUES LESS THAN ('2028-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202812 VALUES LESS THAN ('2029-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202901 VALUES LESS THAN ('2029-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202902 VALUES LESS THAN ('2029-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202903 VALUES LESS THAN ('2029-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202904 VALUES LESS THAN ('2029-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202905 VALUES LESS THAN ('2029-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202906 VALUES LESS THAN ('2029-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202907 VALUES LESS THAN ('2029-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202908 VALUES LESS THAN ('2029-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202909 VALUES LESS THAN ('2029-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202910 VALUES LESS THAN ('2029-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202911 VALUES LESS THAN ('2029-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_202912 VALUES LESS THAN ('2030-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203001 VALUES LESS THAN ('2030-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203002 VALUES LESS THAN ('2030-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203003 VALUES LESS THAN ('2030-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203004 VALUES LESS THAN ('2030-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203005 VALUES LESS THAN ('2030-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203006 VALUES LESS THAN ('2030-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203007 VALUES LESS THAN ('2030-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203008 VALUES LESS THAN ('2030-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203009 VALUES LESS THAN ('2030-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203010 VALUES LESS THAN ('2030-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203011 VALUES LESS THAN ('2030-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203012 VALUES LESS THAN ('2031-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203101 VALUES LESS THAN ('2031-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203102 VALUES LESS THAN ('2031-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203103 VALUES LESS THAN ('2031-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203104 VALUES LESS THAN ('2031-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203105 VALUES LESS THAN ('2031-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203106 VALUES LESS THAN ('2031-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203107 VALUES LESS THAN ('2031-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203108 VALUES LESS THAN ('2031-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203109 VALUES LESS THAN ('2031-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203110 VALUES LESS THAN ('2031-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203111 VALUES LESS THAN ('2031-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203112 VALUES LESS THAN ('2032-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203201 VALUES LESS THAN ('2032-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203202 VALUES LESS THAN ('2032-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203203 VALUES LESS THAN ('2032-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203204 VALUES LESS THAN ('2032-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203205 VALUES LESS THAN ('2032-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203206 VALUES LESS THAN ('2032-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203207 VALUES LESS THAN ('2032-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203208 VALUES LESS THAN ('2032-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203209 VALUES LESS THAN ('2032-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203210 VALUES LESS THAN ('2032-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203211 VALUES LESS THAN ('2032-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203212 VALUES LESS THAN ('2033-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203301 VALUES LESS THAN ('2033-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203302 VALUES LESS THAN ('2033-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203303 VALUES LESS THAN ('2033-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203304 VALUES LESS THAN ('2033-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203305 VALUES LESS THAN ('2033-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203306 VALUES LESS THAN ('2033-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203307 VALUES LESS THAN ('2033-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203308 VALUES LESS THAN ('2033-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203309 VALUES LESS THAN ('2033-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203310 VALUES LESS THAN ('2033-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203311 VALUES LESS THAN ('2033-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203312 VALUES LESS THAN ('2034-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203401 VALUES LESS THAN ('2034-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203402 VALUES LESS THAN ('2034-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203403 VALUES LESS THAN ('2034-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203404 VALUES LESS THAN ('2034-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203405 VALUES LESS THAN ('2034-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203406 VALUES LESS THAN ('2034-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203407 VALUES LESS THAN ('2034-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203408 VALUES LESS THAN ('2034-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203409 VALUES LESS THAN ('2034-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203410 VALUES LESS THAN ('2034-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203411 VALUES LESS THAN ('2034-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203412 VALUES LESS THAN ('2035-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203501 VALUES LESS THAN ('2035-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203502 VALUES LESS THAN ('2035-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203503 VALUES LESS THAN ('2035-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203504 VALUES LESS THAN ('2035-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203505 VALUES LESS THAN ('2035-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203506 VALUES LESS THAN ('2035-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203507 VALUES LESS THAN ('2035-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203508 VALUES LESS THAN ('2035-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203509 VALUES LESS THAN ('2035-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203510 VALUES LESS THAN ('2035-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203511 VALUES LESS THAN ('2035-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203512 VALUES LESS THAN ('2036-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203601 VALUES LESS THAN ('2036-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203602 VALUES LESS THAN ('2036-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203603 VALUES LESS THAN ('2036-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203604 VALUES LESS THAN ('2036-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203605 VALUES LESS THAN ('2036-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203606 VALUES LESS THAN ('2036-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203607 VALUES LESS THAN ('2036-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203608 VALUES LESS THAN ('2036-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203609 VALUES LESS THAN ('2036-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203610 VALUES LESS THAN ('2036-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203611 VALUES LESS THAN ('2036-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203612 VALUES LESS THAN ('2037-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203701 VALUES LESS THAN ('2037-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203702 VALUES LESS THAN ('2037-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203703 VALUES LESS THAN ('2037-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203704 VALUES LESS THAN ('2037-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203705 VALUES LESS THAN ('2037-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203706 VALUES LESS THAN ('2037-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203707 VALUES LESS THAN ('2037-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203708 VALUES LESS THAN ('2037-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203709 VALUES LESS THAN ('2037-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203710 VALUES LESS THAN ('2037-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203711 VALUES LESS THAN ('2037-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203712 VALUES LESS THAN ('2038-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203801 VALUES LESS THAN ('2038-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203802 VALUES LESS THAN ('2038-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203803 VALUES LESS THAN ('2038-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203804 VALUES LESS THAN ('2038-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203805 VALUES LESS THAN ('2038-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203806 VALUES LESS THAN ('2038-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203807 VALUES LESS THAN ('2038-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203808 VALUES LESS THAN ('2038-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203809 VALUES LESS THAN ('2038-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203810 VALUES LESS THAN ('2038-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203811 VALUES LESS THAN ('2038-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203812 VALUES LESS THAN ('2039-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203901 VALUES LESS THAN ('2039-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203902 VALUES LESS THAN ('2039-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203903 VALUES LESS THAN ('2039-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203904 VALUES LESS THAN ('2039-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203905 VALUES LESS THAN ('2039-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203906 VALUES LESS THAN ('2039-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203907 VALUES LESS THAN ('2039-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203908 VALUES LESS THAN ('2039-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203909 VALUES LESS THAN ('2039-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203910 VALUES LESS THAN ('2039-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203911 VALUES LESS THAN ('2039-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_203912 VALUES LESS THAN ('2040-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204001 VALUES LESS THAN ('2040-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204002 VALUES LESS THAN ('2040-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204003 VALUES LESS THAN ('2040-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204004 VALUES LESS THAN ('2040-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204005 VALUES LESS THAN ('2040-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204006 VALUES LESS THAN ('2040-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204007 VALUES LESS THAN ('2040-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204008 VALUES LESS THAN ('2040-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204009 VALUES LESS THAN ('2040-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204010 VALUES LESS THAN ('2040-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204011 VALUES LESS THAN ('2040-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204012 VALUES LESS THAN ('2041-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204101 VALUES LESS THAN ('2041-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204102 VALUES LESS THAN ('2041-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204103 VALUES LESS THAN ('2041-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204104 VALUES LESS THAN ('2041-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204105 VALUES LESS THAN ('2041-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204106 VALUES LESS THAN ('2041-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204107 VALUES LESS THAN ('2041-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204108 VALUES LESS THAN ('2041-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204109 VALUES LESS THAN ('2041-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204110 VALUES LESS THAN ('2041-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204111 VALUES LESS THAN ('2041-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204112 VALUES LESS THAN ('2042-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204201 VALUES LESS THAN ('2042-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204202 VALUES LESS THAN ('2042-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204203 VALUES LESS THAN ('2042-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204204 VALUES LESS THAN ('2042-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204205 VALUES LESS THAN ('2042-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204206 VALUES LESS THAN ('2042-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204207 VALUES LESS THAN ('2042-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204208 VALUES LESS THAN ('2042-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204209 VALUES LESS THAN ('2042-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204210 VALUES LESS THAN ('2042-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204211 VALUES LESS THAN ('2042-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204212 VALUES LESS THAN ('2043-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204301 VALUES LESS THAN ('2043-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204302 VALUES LESS THAN ('2043-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204303 VALUES LESS THAN ('2043-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204304 VALUES LESS THAN ('2043-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204305 VALUES LESS THAN ('2043-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204306 VALUES LESS THAN ('2043-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204307 VALUES LESS THAN ('2043-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204308 VALUES LESS THAN ('2043-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204309 VALUES LESS THAN ('2043-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204310 VALUES LESS THAN ('2043-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204311 VALUES LESS THAN ('2043-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204312 VALUES LESS THAN ('2044-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204401 VALUES LESS THAN ('2044-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204402 VALUES LESS THAN ('2044-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204403 VALUES LESS THAN ('2044-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204404 VALUES LESS THAN ('2044-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204405 VALUES LESS THAN ('2044-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204406 VALUES LESS THAN ('2044-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204407 VALUES LESS THAN ('2044-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204408 VALUES LESS THAN ('2044-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204409 VALUES LESS THAN ('2044-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204410 VALUES LESS THAN ('2044-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204411 VALUES LESS THAN ('2044-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204412 VALUES LESS THAN ('2045-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204501 VALUES LESS THAN ('2045-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204502 VALUES LESS THAN ('2045-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204503 VALUES LESS THAN ('2045-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204504 VALUES LESS THAN ('2045-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204505 VALUES LESS THAN ('2045-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204506 VALUES LESS THAN ('2045-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204507 VALUES LESS THAN ('2045-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204508 VALUES LESS THAN ('2045-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204509 VALUES LESS THAN ('2045-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204510 VALUES LESS THAN ('2045-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204511 VALUES LESS THAN ('2045-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204512 VALUES LESS THAN ('2046-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204601 VALUES LESS THAN ('2046-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204602 VALUES LESS THAN ('2046-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204603 VALUES LESS THAN ('2046-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204604 VALUES LESS THAN ('2046-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204605 VALUES LESS THAN ('2046-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204606 VALUES LESS THAN ('2046-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204607 VALUES LESS THAN ('2046-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204608 VALUES LESS THAN ('2046-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204609 VALUES LESS THAN ('2046-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204610 VALUES LESS THAN ('2046-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204611 VALUES LESS THAN ('2046-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204612 VALUES LESS THAN ('2047-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204701 VALUES LESS THAN ('2047-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204702 VALUES LESS THAN ('2047-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204703 VALUES LESS THAN ('2047-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204704 VALUES LESS THAN ('2047-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204705 VALUES LESS THAN ('2047-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204706 VALUES LESS THAN ('2047-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204707 VALUES LESS THAN ('2047-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204708 VALUES LESS THAN ('2047-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204709 VALUES LESS THAN ('2047-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204710 VALUES LESS THAN ('2047-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204711 VALUES LESS THAN ('2047-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204712 VALUES LESS THAN ('2048-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204801 VALUES LESS THAN ('2048-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204802 VALUES LESS THAN ('2048-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204803 VALUES LESS THAN ('2048-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204804 VALUES LESS THAN ('2048-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204805 VALUES LESS THAN ('2048-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204806 VALUES LESS THAN ('2048-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204807 VALUES LESS THAN ('2048-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204808 VALUES LESS THAN ('2048-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204809 VALUES LESS THAN ('2048-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204810 VALUES LESS THAN ('2048-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204811 VALUES LESS THAN ('2048-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204812 VALUES LESS THAN ('2049-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204901 VALUES LESS THAN ('2049-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204902 VALUES LESS THAN ('2049-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204903 VALUES LESS THAN ('2049-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204904 VALUES LESS THAN ('2049-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204905 VALUES LESS THAN ('2049-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204906 VALUES LESS THAN ('2049-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204907 VALUES LESS THAN ('2049-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204908 VALUES LESS THAN ('2049-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204909 VALUES LESS THAN ('2049-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204910 VALUES LESS THAN ('2049-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204911 VALUES LESS THAN ('2049-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_204912 VALUES LESS THAN ('2050-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205001 VALUES LESS THAN ('2050-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205002 VALUES LESS THAN ('2050-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205003 VALUES LESS THAN ('2050-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205004 VALUES LESS THAN ('2050-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205005 VALUES LESS THAN ('2050-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205006 VALUES LESS THAN ('2050-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205007 VALUES LESS THAN ('2050-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205008 VALUES LESS THAN ('2050-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205009 VALUES LESS THAN ('2050-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205010 VALUES LESS THAN ('2050-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205011 VALUES LESS THAN ('2050-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205012 VALUES LESS THAN ('2051-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205101 VALUES LESS THAN ('2051-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205102 VALUES LESS THAN ('2051-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205103 VALUES LESS THAN ('2051-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205104 VALUES LESS THAN ('2051-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205105 VALUES LESS THAN ('2051-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205106 VALUES LESS THAN ('2051-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205107 VALUES LESS THAN ('2051-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205108 VALUES LESS THAN ('2051-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205109 VALUES LESS THAN ('2051-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205110 VALUES LESS THAN ('2051-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205111 VALUES LESS THAN ('2051-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205112 VALUES LESS THAN ('2052-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205201 VALUES LESS THAN ('2052-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205202 VALUES LESS THAN ('2052-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205203 VALUES LESS THAN ('2052-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205204 VALUES LESS THAN ('2052-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205205 VALUES LESS THAN ('2052-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205206 VALUES LESS THAN ('2052-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205207 VALUES LESS THAN ('2052-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205208 VALUES LESS THAN ('2052-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205209 VALUES LESS THAN ('2052-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205210 VALUES LESS THAN ('2052-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205211 VALUES LESS THAN ('2052-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205212 VALUES LESS THAN ('2053-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205301 VALUES LESS THAN ('2053-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205302 VALUES LESS THAN ('2053-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205303 VALUES LESS THAN ('2053-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205304 VALUES LESS THAN ('2053-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205305 VALUES LESS THAN ('2053-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205306 VALUES LESS THAN ('2053-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205307 VALUES LESS THAN ('2053-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205308 VALUES LESS THAN ('2053-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205309 VALUES LESS THAN ('2053-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205310 VALUES LESS THAN ('2053-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205311 VALUES LESS THAN ('2053-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205312 VALUES LESS THAN ('2054-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205401 VALUES LESS THAN ('2054-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205402 VALUES LESS THAN ('2054-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205403 VALUES LESS THAN ('2054-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205404 VALUES LESS THAN ('2054-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205405 VALUES LESS THAN ('2054-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205406 VALUES LESS THAN ('2054-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205407 VALUES LESS THAN ('2054-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205408 VALUES LESS THAN ('2054-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205409 VALUES LESS THAN ('2054-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205410 VALUES LESS THAN ('2054-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205411 VALUES LESS THAN ('2054-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205412 VALUES LESS THAN ('2055-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205501 VALUES LESS THAN ('2055-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205502 VALUES LESS THAN ('2055-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205503 VALUES LESS THAN ('2055-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205504 VALUES LESS THAN ('2055-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205505 VALUES LESS THAN ('2055-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205506 VALUES LESS THAN ('2055-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205507 VALUES LESS THAN ('2055-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205508 VALUES LESS THAN ('2055-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205509 VALUES LESS THAN ('2055-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205510 VALUES LESS THAN ('2055-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205511 VALUES LESS THAN ('2055-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205512 VALUES LESS THAN ('2056-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205601 VALUES LESS THAN ('2056-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205602 VALUES LESS THAN ('2056-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205603 VALUES LESS THAN ('2056-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205604 VALUES LESS THAN ('2056-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205605 VALUES LESS THAN ('2056-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205606 VALUES LESS THAN ('2056-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205607 VALUES LESS THAN ('2056-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205608 VALUES LESS THAN ('2056-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205609 VALUES LESS THAN ('2056-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205610 VALUES LESS THAN ('2056-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205611 VALUES LESS THAN ('2056-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205612 VALUES LESS THAN ('2057-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205701 VALUES LESS THAN ('2057-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205702 VALUES LESS THAN ('2057-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205703 VALUES LESS THAN ('2057-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205704 VALUES LESS THAN ('2057-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205705 VALUES LESS THAN ('2057-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205706 VALUES LESS THAN ('2057-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205707 VALUES LESS THAN ('2057-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205708 VALUES LESS THAN ('2057-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205709 VALUES LESS THAN ('2057-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205710 VALUES LESS THAN ('2057-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205711 VALUES LESS THAN ('2057-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205712 VALUES LESS THAN ('2058-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205801 VALUES LESS THAN ('2058-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205802 VALUES LESS THAN ('2058-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205803 VALUES LESS THAN ('2058-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205804 VALUES LESS THAN ('2058-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205805 VALUES LESS THAN ('2058-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205806 VALUES LESS THAN ('2058-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205807 VALUES LESS THAN ('2058-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205808 VALUES LESS THAN ('2058-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205809 VALUES LESS THAN ('2058-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205810 VALUES LESS THAN ('2058-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205811 VALUES LESS THAN ('2058-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205812 VALUES LESS THAN ('2059-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205901 VALUES LESS THAN ('2059-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205902 VALUES LESS THAN ('2059-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205903 VALUES LESS THAN ('2059-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205904 VALUES LESS THAN ('2059-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205905 VALUES LESS THAN ('2059-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205906 VALUES LESS THAN ('2059-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205907 VALUES LESS THAN ('2059-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205908 VALUES LESS THAN ('2059-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205909 VALUES LESS THAN ('2059-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205910 VALUES LESS THAN ('2059-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205911 VALUES LESS THAN ('2059-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_205912 VALUES LESS THAN ('2060-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206001 VALUES LESS THAN ('2060-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206002 VALUES LESS THAN ('2060-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206003 VALUES LESS THAN ('2060-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206004 VALUES LESS THAN ('2060-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206005 VALUES LESS THAN ('2060-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206006 VALUES LESS THAN ('2060-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206007 VALUES LESS THAN ('2060-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206008 VALUES LESS THAN ('2060-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206009 VALUES LESS THAN ('2060-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206010 VALUES LESS THAN ('2060-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206011 VALUES LESS THAN ('2060-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206012 VALUES LESS THAN ('2061-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206101 VALUES LESS THAN ('2061-02-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206102 VALUES LESS THAN ('2061-03-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206103 VALUES LESS THAN ('2061-04-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206104 VALUES LESS THAN ('2061-05-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206105 VALUES LESS THAN ('2061-06-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206106 VALUES LESS THAN ('2061-07-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206107 VALUES LESS THAN ('2061-08-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206108 VALUES LESS THAN ('2061-09-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206109 VALUES LESS THAN ('2061-10-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206110 VALUES LESS THAN ('2061-11-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206111 VALUES LESS THAN ('2061-12-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_206112 VALUES LESS THAN ('2062-01-01') DATA DIRECTORY = '/var/lib/mysql-historical',
+  PARTITION p_max VALUES LESS THAN (MAXVALUE) DATA DIRECTORY = '/var/lib/mysql-historical'
+);
+
+-- n = 0: a published Water Survey of Canada daily mean loaded as history, not computed from readings.
+CREATE TABLE IF NOT EXISTS water_reading_day (
+  mli varchar(64) NOT NULL, dt date NOT NULL, n int NOT NULL, q_n int NOT NULL,
+  q_mean double, q_min double, q_max double, q_last_ts datetime,
+  level_mean double, level_min double, level_max double,
+  oxygen_mean double, oxygen_min double, oxygen_max double, ph_mean decimal(4,2), turbidity_mean double,
+  stamp datetime NOT NULL,
+  PRIMARY KEY (mli, dt), KEY ix_water_reading_day_dt (dt)
+) DATA DIRECTORY = '/var/lib/mysql-historical';
+
+-- Rows dated after today are forecasts; they are overwritten until the day has passed.
+CREATE TABLE IF NOT EXISTS weather_day (
+  mli varchar(64) NOT NULL, dt date NOT NULL, tm time,
+  tm_high double, tm_low double, tm_day double, air_temperature int,
+  gpf_day double NOT NULL, gpf_night double NOT NULL, humidity double,
+  wind_max_speed double, wind_degree double, wind_direction varchar(8), pressure_mm decimal(5,1),
+  pop int, rain_today int, weather_code int, icon varchar(255), short_text varchar(64), long_text varchar(255),
+  provider_type tinyint NOT NULL, stamp datetime NOT NULL,
+  PRIMARY KEY (mli, dt), KEY ix_weather_day_dt (dt)
+) DATA DIRECTORY = '/var/lib/mysql-historical';
+
+CREATE TABLE IF NOT EXISTS station_pressure_day (
+  mli varchar(64) NOT NULL, dt date NOT NULL,
+  pressure_mm decimal(5,1), d1_mm decimal(4,1), state varchar(8), front_dt date, swing_mm decimal(4,1),
+  strength decimal(3,2), season decimal(3,2), weight decimal(3,2), stamp datetime NOT NULL,
+  PRIMARY KEY (mli, dt), KEY ix_station_pressure_day_dt (dt)
+) DATA DIRECTORY = '/var/lib/mysql-historical';
+
+CREATE TABLE IF NOT EXISTS sync_log (
+  id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  started datetime NOT NULL, finished datetime, days_back int,
+  water_rows bigint, error text,
+  KEY ix_sync_log_started (started)
+) DATA DIRECTORY = '/var/lib/mysql-historical';
+
+DROP PROCEDURE IF EXISTS sp_sync_envdata;
+DROP EVENT IF EXISTS ev_sync_recent;
+DROP EVENT IF EXISTS ev_sync_full;
+
+DELIMITER $$
+-- p_days_back: copy raw readings newer than this many days; NULL = everything envdata holds.
+CREATE PROCEDURE sp_sync_envdata(IN p_days_back INT)
+proc: BEGIN
+    DECLARE v_from datetime DEFAULT IF(p_days_back IS NULL, '1000-01-01', UTC_DATE() - INTERVAL p_days_back DAY);
+    DECLARE v_id INT;
+    DECLARE v_max INT;
+    DECLARE v_log BIGINT;
+    DECLARE v_rows BIGINT DEFAULT 0;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        GET DIAGNOSTICS CONDITION 1 @hist_error = MESSAGE_TEXT;
+        ROLLBACK;
+        UPDATE historical.sync_log SET finished = UTC_TIMESTAMP(), error = @hist_error WHERE id = v_log;
+        DO RELEASE_LOCK('historical_sync');
+        RESIGNAL;
+    END;
+
+    SET SESSION sql_log_bin = 0;
+    -- plain consistent reads: never lock envdata rows the replication applier is writing
+    SET SESSION transaction_isolation = 'READ-COMMITTED';
+    IF COALESCE(GET_LOCK('historical_sync', IF(p_days_back IS NULL, 3600, 0)), 0) <> 1 THEN
+        LEAVE proc;
+    END IF;
+    INSERT INTO historical.sync_log (started, days_back) VALUES (UTC_TIMESTAMP(), p_days_back);
+    SET v_log = LAST_INSERT_ID();
+
+    INSERT INTO historical.station (mli, ws_id, country, state, lat, lon, tz, loc_type, loc_name, lake_id, lake_name, elevation, agency, first_seen, last_seen)
+    SELECT s.* FROM (SELECT mli, ws_id, country, state, lat, lon, tz, loc_type, loc_name, lake_id, lake_name, elevation, agency, UTC_TIMESTAMP() AS first_seen, UTC_TIMESTAMP() AS last_seen
+                       FROM envdata.station) AS s
+    ON DUPLICATE KEY UPDATE ws_id = s.ws_id, country = s.country, state = s.state, lat = s.lat, lon = s.lon, tz = s.tz, loc_type = s.loc_type, loc_name = s.loc_name, lake_id = s.lake_id, lake_name = s.lake_name, elevation = s.elevation, agency = s.agency, last_seen = s.last_seen;
+
+    SELECT COALESCE(MIN(station_id), 0), COALESCE(MAX(station_id), -1) INTO v_id, v_max FROM envdata.station;
+    WHILE v_id <= v_max DO
+        INSERT INTO historical.water_reading (mli, ts, discharge, elevation, turbidity, oxygen, ph, velocity, pressure_mm, precipitation, wind, winddir, humidity, phycocyanins, chlorophylls, nitrate, chloride, phycoerythrin, salinity)
+        SELECT s.* FROM (SELECT st.mli, r.ts, r.discharge, r.elevation, r.turbidity, r.oxygen, r.ph, r.velocity, r.pressure_mm, r.precipitation, r.wind, r.winddir, r.humidity, r.phycocyanins, r.chlorophylls, r.nitrate, r.chloride, r.phycoerythrin, r.salinity
+              FROM envdata.water_reading r JOIN envdata.station st ON st.station_id = r.station_id
+             WHERE r.station_id >= v_id AND r.station_id < v_id + 500 AND r.ts >= v_from) AS s
+        ON DUPLICATE KEY UPDATE discharge = s.discharge, elevation = s.elevation, turbidity = s.turbidity, oxygen = s.oxygen, ph = s.ph, velocity = s.velocity, pressure_mm = s.pressure_mm, precipitation = s.precipitation, wind = s.wind, winddir = s.winddir, humidity = s.humidity, phycocyanins = s.phycocyanins, chlorophylls = s.chlorophylls, nitrate = s.nitrate, chloride = s.chloride, phycoerythrin = s.phycoerythrin, salinity = s.salinity;
+        SET v_rows = v_rows + ROW_COUNT();
+        INSERT INTO historical.water_reading_day (mli, dt, n, q_n, q_mean, q_min, q_max, q_last_ts, level_mean, level_min, level_max, oxygen_mean, oxygen_min, oxygen_max, ph_mean, turbidity_mean, stamp)
+        SELECT s.* FROM (SELECT st.mli, r.dt, r.n, r.q_n, r.q_mean, r.q_min, r.q_max, r.q_last_ts, r.level_mean, r.level_min, r.level_max, r.oxygen_mean, r.oxygen_min, r.oxygen_max, r.ph_mean, r.turbidity_mean, r.stamp
+              FROM envdata.water_reading_day r JOIN envdata.station st ON st.station_id = r.station_id
+             WHERE r.station_id >= v_id AND r.station_id < v_id + 500) AS s
+              LEFT JOIN historical.water_reading_day h ON h.mli = s.mli AND h.dt = s.dt
+             WHERE h.n IS NULL OR s.n >= h.n  -- never replace a full day with a partial one
+        ON DUPLICATE KEY UPDATE n = s.n, q_n = s.q_n, q_mean = s.q_mean, q_min = s.q_min, q_max = s.q_max, q_last_ts = s.q_last_ts, level_mean = s.level_mean, level_min = s.level_min, level_max = s.level_max, oxygen_mean = s.oxygen_mean, oxygen_min = s.oxygen_min, oxygen_max = s.oxygen_max, ph_mean = s.ph_mean, turbidity_mean = s.turbidity_mean, stamp = s.stamp;
+        INSERT INTO historical.weather_day (mli, dt, tm, tm_high, tm_low, tm_day, air_temperature, gpf_day, gpf_night, humidity, wind_max_speed, wind_degree, wind_direction, pressure_mm, pop, rain_today, weather_code, icon, short_text, long_text, provider_type, stamp)
+        SELECT s.* FROM (SELECT st.mli, r.dt, r.tm, r.tm_high, r.tm_low, r.tm_day, r.air_temperature, r.gpf_day, r.gpf_night, r.humidity, r.wind_max_speed, r.wind_degree, r.wind_direction, r.pressure_mm, r.pop, r.rain_today, r.weather_code, r.icon, r.short_text, r.long_text, r.provider_type, r.stamp
+              FROM envdata.weather_day r JOIN envdata.station st ON st.station_id = r.station_id
+             WHERE r.station_id >= v_id AND r.station_id < v_id + 500) AS s
+        ON DUPLICATE KEY UPDATE tm = s.tm, tm_high = s.tm_high, tm_low = s.tm_low, tm_day = s.tm_day, air_temperature = s.air_temperature, gpf_day = s.gpf_day, gpf_night = s.gpf_night, humidity = s.humidity, wind_max_speed = s.wind_max_speed, wind_degree = s.wind_degree, wind_direction = s.wind_direction, pressure_mm = s.pressure_mm, pop = s.pop, rain_today = s.rain_today, weather_code = s.weather_code, icon = s.icon, short_text = s.short_text, long_text = s.long_text, provider_type = s.provider_type, stamp = s.stamp;
+        INSERT INTO historical.station_pressure_day (mli, dt, pressure_mm, d1_mm, state, front_dt, swing_mm, strength, season, weight, stamp)
+        SELECT s.* FROM (SELECT st.mli, r.dt, r.pressure_mm, r.d1_mm, r.state, r.front_dt, r.swing_mm, r.strength, r.season, r.weight, r.stamp
+              FROM envdata.station_pressure_day r JOIN envdata.station st ON st.station_id = r.station_id
+             WHERE r.station_id >= v_id AND r.station_id < v_id + 500) AS s
+        ON DUPLICATE KEY UPDATE pressure_mm = s.pressure_mm, d1_mm = s.d1_mm, state = s.state, front_dt = s.front_dt, swing_mm = s.swing_mm, strength = s.strength, season = s.season, weight = s.weight, stamp = s.stamp;
+        SET v_id = v_id + 500;
+    END WHILE;
+
+    UPDATE historical.sync_log SET finished = UTC_TIMESTAMP(), water_rows = v_rows WHERE id = v_log;
+    DO RELEASE_LOCK('historical_sync');
+END$$
+DELIMITER ;
+
+CREATE EVENT ev_sync_recent ON SCHEDULE EVERY 1 HOUR STARTS CURRENT_TIMESTAMP + INTERVAL 1 HOUR
+    DO CALL historical.sp_sync_envdata(3);
+CREATE EVENT ev_sync_full ON SCHEDULE EVERY 1 DAY STARTS CURRENT_DATE + INTERVAL 1 DAY + INTERVAL 510 MINUTE
+    DO CALL historical.sp_sync_envdata(NULL);

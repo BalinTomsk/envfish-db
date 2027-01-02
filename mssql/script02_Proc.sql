@@ -5510,3 +5510,27 @@ BEGIN
     DROP TABLE #m;
 END
 GO
+-------------------------------------------------------------------------------------------------------------------------------------------------------------
+--- Called by: efcs-backend adminservice (DatabaseSizeRepository.ReportAsync) and adminservice/tools/
+---   Report-CtrlDatabaseSizes.ps1. Stores the newest size of one database. Only seeded (database, machine) rows
+---   are updated; an older measurement never replaces a newer one. Returns applied = 1 when a row changed.
+-------------------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.objects WHERE name = 'sp_database_size_report' AND type IN ('P'))
+    DROP PROCEDURE dbo.sp_database_size_report
+GO
+CREATE PROCEDURE dbo.sp_database_size_report
+    @databaseName varchar(64),
+    @machineName  varchar(64),
+    @sizeBytes    bigint,
+    @measuredUtc  datetime2(0)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE dbo.DatabaseSize
+       SET sizeBytes = @sizeBytes, measuredUtc = @measuredUtc
+     WHERE databaseName = @databaseName AND machineName = @machineName
+       AND @sizeBytes >= 0
+       AND (measuredUtc IS NULL OR measuredUtc <= @measuredUtc);
+    SELECT applied = @@ROWCOUNT;
+END
+GO

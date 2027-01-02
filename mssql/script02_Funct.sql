@@ -7145,3 +7145,16 @@ BEGIN
                    WHERE config_attribute = 'counter'), N'');
 END
 GO
+-------------------------------------------------------------------------------------------------------------------------------------------------
+---  Called by: fishfind-frontend stats/Default.aspx (tab "Databases and sizes").
+-------------------------------------------------------------------------------------------------------------------------------------------------
+IF EXISTS (SELECT * FROM sys.objects WHERE name = 'fn_database_size_list' AND type IN ('FN','IF','TF'))
+    DROP FUNCTION dbo.fn_database_size_list
+GO
+CREATE FUNCTION dbo.fn_database_size_list()
+RETURNS TABLE
+AS
+RETURN
+    SELECT databaseName, machineName, engine, usedBy, sortOrder, sizeBytes, measuredUtc
+      FROM dbo.DatabaseSize
+GO

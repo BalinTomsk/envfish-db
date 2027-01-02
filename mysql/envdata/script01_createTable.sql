@@ -265,3 +265,32 @@ CREATE TABLE job_run
     INDEX ix_job_run_pending (handed_over, job_run_id),
     INDEX ix_job_run_finished (finished)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------------------------------------------------------
+-- water_forecast: the 7-day forecast of daily mean discharge (m3/s) and water level (m) per station, one row per
+-- issue and target day (new, 2026-12-28; written by ml-water, the FISHFIND model service, efr-ml-water).
+--   issue_dt   the last observed day the forecast starts from; dt = issue_dt + lead_day (1..7)
+--   dt         a LOCAL STANDARD day (UTC-5, districts 05: UTC-6), unlike water_reading_day's UTC days
+--   lo / hi    90% interval from the model's calibration period
+--   skill      the model's day-7 test skill against "no change" (<= 0: no better than the last observation)
+--   observed   the measured daily mean, filled in once the target day is over
+-- Kept 90 days (sp_clean_old_water_forecast). ml-water is the only writer.
+-- ------------------------------------------------------------------------------------------------------------
+CREATE TABLE water_forecast
+(
+    station_id     INT                         NOT NULL,
+    param          ENUM('discharge', 'level')  NOT NULL,
+    issue_dt       DATE                        NOT NULL,
+    dt             DATE                        NOT NULL,
+    lead_day       TINYINT                     NOT NULL,
+    value          DOUBLE                      NOT NULL,
+    lo             DOUBLE                      NULL,
+    hi             DOUBLE                      NULL,
+    skill          DOUBLE                      NULL,
+    observed       DOUBLE                      NULL,
+    model_version  VARCHAR(16)                 NOT NULL,
+    stamp          DATETIME                    NOT NULL,
+    CONSTRAINT pk_water_forecast PRIMARY KEY (station_id, param, dt, issue_dt),
+    INDEX ix_water_forecast_dt (dt),
+    CONSTRAINT fk_water_forecast_station FOREIGN KEY (station_id) REFERENCES station (station_id) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;

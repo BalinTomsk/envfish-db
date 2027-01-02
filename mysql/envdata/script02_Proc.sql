@@ -1122,4 +1122,68 @@ BEGIN
     SET p_count = ROW_COUNT();
 END //
 
+-- ============================================================================================================
+-- Water forecast (FISHFIND model)
+-- ============================================================================================================
+
+-- Inserts or updates one station's forecast of one parameter for one issue day.
+-- p_param: discharge (m3/s) or level (m). p_rows = [{"d":"2026-12-29","v":12.3,"lo":10.1,"hi":14.5}, ...], d = the
+-- target day (after p_issue_dt). A repeated run of the same issue day overwrites its values and keeps `observed`.
+-- p_count = rows received.
+-- Called by: ml-water (Rust, efr-ml-water) src/db.rs save_forecast.
+DROP PROCEDURE IF EXISTS sp_water_forecast_save //
+CREATE PROCEDURE sp_water_forecast_save(IN p_mli VARCHAR(64), IN p_param VARCHAR(16), IN p_issue_dt DATE,
+                                        IN p_model_version VARCHAR(16), IN p_skill DOUBLE, IN p_rows JSON,
+                                        OUT p_count INT)
+BEGIN
+    DECLARE v_sid INT;
+    SELECT station_id INTO v_sid FROM station WHERE mli = p_mli;
+    IF v_sid IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'sp_water_forecast_save: unknown station mli';
+    END IF;
+    SET p_count = COALESCE(JSON_LENGTH(p_rows), 0);
+
+    INSERT INTO water_forecast (station_id, param, issue_dt, dt, lead_day, value, lo, hi, skill, model_version, stamp)
+    SELECT * FROM (
+        SELECT v_sid AS sid, p_param AS param, p_issue_dt AS issue_dt, j.d AS dt, DATEDIFF(j.d, p_issue_dt) AS lead_day,
+               j.v AS value, j.lo, j.hi, p_skill AS skill, p_model_version AS model_version, UTC_TIMESTAMP() AS stamp
+          FROM JSON_TABLE(p_rows, '$[*]' COLUMNS (
+                   d  DATE   PATH '$.d',
+                   v  DOUBLE PATH '$.v',
+                   lo DOUBLE PATH '$.lo',
+                   hi DOUBLE PATH '$.hi')) j
+         WHERE j.d > p_issue_dt AND j.v IS NOT NULL
+    ) AS src
+    ON DUPLICATE KEY UPDATE
+        lead_day = src.lead_day, value = src.value, lo = src.lo, hi = src.hi, skill = src.skill,
+        model_version = src.model_version, stamp = src.stamp;
+END //
+
+-- Writes the measured daily means next to the forecasts of those days (every issue). Days without a forecast, and
+-- values already equal, are left alone. p_rows = [{"d":"2026-12-27","v":11.9}, ...]. p_count = rows changed.
+-- Called by: ml-water (Rust, efr-ml-water) src/db.rs save_observed.
+DROP PROCEDURE IF EXISTS sp_water_forecast_observe //
+CREATE PROCEDURE sp_water_forecast_observe(IN p_mli VARCHAR(64), IN p_param VARCHAR(16), IN p_rows JSON, OUT p_count INT)
+BEGIN
+    DECLARE v_sid INT;
+    SELECT station_id INTO v_sid FROM station WHERE mli = p_mli;
+    IF v_sid IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'sp_water_forecast_observe: unknown station mli';
+    END IF;
+
+    UPDATE water_forecast f
+      JOIN JSON_TABLE(p_rows, '$[*]' COLUMNS (d DATE PATH '$.d', v DOUBLE PATH '$.v')) j ON j.d = f.dt
+       SET f.observed = j.v
+     WHERE f.station_id = v_sid AND f.param = p_param AND j.v IS NOT NULL AND NOT (f.observed <=> j.v);
+    SET p_count = ROW_COUNT();
+END //
+
+-- Deletes forecasts of days older than p_days_back days (NULL = 90).
+-- Called by: ml-water (Rust, efr-ml-water) src/db.rs clean, after every run.
+DROP PROCEDURE IF EXISTS sp_clean_old_water_forecast //
+CREATE PROCEDURE sp_clean_old_water_forecast(IN p_days_back INT)
+BEGIN
+    DELETE FROM water_forecast WHERE dt < UTC_DATE() - INTERVAL COALESCE(p_days_back, 90) DAY;
+END //
+
 DELIMITER ;
